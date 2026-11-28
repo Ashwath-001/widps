@@ -1,31 +1,6 @@
-# ==============================================================================
-# WIDPS Full-Stack Deployment
-# ==============================================================================
-#
-# Deploys the complete Wireless Intrusion Detection & Prevention System:
-#   - widps-backend  : Rust detection engine (port 8787 internal)
-#   - widps-dashboard: React SPA served via Nginx (port 80 external)
-#   - wazuh          : SIEM integration (optional, port 5601 dashboard)
-#
-# Usage:
-#   docker compose up -d              # Start all services
-#   docker compose up -d --build      # Rebuild images
-#   docker compose logs -f backend    # Tail backend logs
-#   docker compose down               # Stop all
-#
-# Prerequisites:
-#   - Docker >= 24.0, Docker Compose v2
-#   - wlan1mon interface for live capture (or runs in simulation mode)
-#   - Trained ML model at ml/output/model_rf.joblib
-#
-# ==============================================================================
-
 version: '3.8'
 
 services:
-  # ---------------------------------------------------------------------------
-  # WIDPS Rust Backend (Detection Engine + API)
-  # ---------------------------------------------------------------------------
   backend:
     build:
       context: ./widps-backend
@@ -54,9 +29,6 @@ services:
       retries: 3
       start_period: 15s
 
-  # ---------------------------------------------------------------------------
-  # Nginx Reverse Proxy + Frontend SPA
-  # ---------------------------------------------------------------------------
   nginx:
     image: nginx:1.27-alpine
     container_name: widps-nginx
@@ -77,10 +49,6 @@ services:
       timeout: 5s
       retries: 3
 
-  # ---------------------------------------------------------------------------
-  # Wazuh SIEM (Optional — enable with WIDPS_SIEM_ENABLED=1)
-  # ---------------------------------------------------------------------------
-  wazuh-indexer:
     image: wazuh/wazuh-indexer:4.9.0
     container_name: widps-wazuh-indexer
     restart: unless-stopped

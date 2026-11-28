@@ -1,0 +1,555 @@
+{
+  "environment": {
+    "cpu": "Intel(R) Xeon(R) E-2176M  CPU @ 2.70GHz",
+    "machine": "x86_64",
+    "python": "3.13.15",
+    "git_commit": "254c2a9",
+    "note": "Development workstation (x86_64), not a Raspberry Pi 5."
+  },
+  "dataset": {
+    "train_windows": 3160,
+    "test_windows": 1521,
+    "total_windows": 4681,
+    "train_files": 220,
+    "test_files": 95,
+    "n_features": 120,
+    "n_statistical": 20,
+    "n_tfidf": 100,
+    "per_class": {
+      "Auth_Flood": {
+        "train": 108,
+        "test": 78,
+        "total": 186
+      },
+      "Deauth_Flood": {
+        "train": 255,
+        "test": 108,
+        "total": 363
+      },
+      "Evil_Twin": {
+        "train": 346,
+        "test": 151,
+        "total": 497
+      },
+      "Kr00k": {
+        "train": 143,
+        "test": 52,
+        "total": 195
+      },
+      "Krack": {
+        "train": 97,
+        "test": 63,
+        "total": 160
+      },
+      "Normal": {
+        "train": 2211,
+        "test": 1069,
+        "total": 3280
+      }
+    }
+  },
+  "classification": {
+    "accuracy": 0.9355687047994741,
+    "f1_macro": 0.8626438223835389,
+    "f1_weighted": 0.9382815840659763,
+    "per_class": {
+      "Auth_Flood": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 78
+      },
+      "Deauth_Flood": {
+        "precision": 1.0,
+        "recall": 0.6203703703703703,
+        "f1": 0.7657142857142857,
+        "support": 108
+      },
+      "Evil_Twin": {
+        "precision": 0.8571428571428571,
+        "recall": 0.9933774834437086,
+        "f1": 0.9202453987730062,
+        "support": 151
+      },
+      "Kr00k": {
+        "precision": 0.5591397849462365,
+        "recall": 1.0,
+        "f1": 0.7172413793103448,
+        "support": 52
+      },
+      "Krack": {
+        "precision": 0.6739130434782609,
+        "recall": 0.9841269841269841,
+        "f1": 0.8,
+        "support": 63
+      },
+      "Normal": {
+        "precision": 0.9980314960629921,
+        "recall": 0.9485500467726847,
+        "f1": 0.9726618705035971,
+        "support": 1069
+      }
+    }
+  },
+  "confusion_matrix": {
+    "labels": [
+      "Auth_Flood",
+      "Deauth_Flood",
+      "Evil_Twin",
+      "Kr00k",
+      "Krack",
+      "Normal"
+    ],
+    "matrix": [
+      [
+        78,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        67,
+        0,
+        41,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        150,
+        0,
+        0,
+        1
+      ],
+      [
+        0,
+        0,
+        0,
+        52,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        62,
+        1
+      ],
+      [
+        0,
+        0,
+        25,
+        0,
+        30,
+        1014
+      ]
+    ]
+  },
+  "ablation": {
+    "statistical_only": {
+      "n_features": 20,
+      "accuracy": 0.9539776462853385,
+      "f1_macro": 0.9160805923214809,
+      "f1_weighted": 0.9558756330873637
+    },
+    "tfidf_only": {
+      "n_features": 100,
+      "accuracy": 0.809335963182117,
+      "f1_macro": 0.7382991998912791,
+      "f1_weighted": 0.8348397114711192
+    },
+    "combined": {
+      "n_features": 120,
+      "accuracy": 0.9355687047994741,
+      "f1_macro": 0.8626438223835389,
+      "f1_weighted": 0.9382815840659763
+    }
+  },
+  "split_seeds": {
+    "runs": [
+      {
+        "seed": 0,
+        "train_windows": 3532,
+        "test_windows": 1149,
+        "accuracy": 0.939077458659704,
+        "f1_macro": 0.8959023488696268,
+        "f1_per_class": {
+          "Auth_Flood": 0.9807692307692307,
+          "Deauth_Flood": 0.8441558441558441,
+          "Evil_Twin": 0.8582995951417004,
+          "Kr00k": 0.7818181818181819,
+          "Krack": 0.9403973509933775,
+          "Normal": 0.9699738903394256
+        }
+      },
+      {
+        "seed": 1,
+        "train_windows": 3293,
+        "test_windows": 1388,
+        "accuracy": 0.9351585014409222,
+        "f1_macro": 0.9093992482840414,
+        "f1_per_class": {
+          "Auth_Flood": 0.98,
+          "Deauth_Flood": 0.946236559139785,
+          "Evil_Twin": 0.8888888888888888,
+          "Kr00k": 0.9292929292929293,
+          "Krack": 0.7553191489361702,
+          "Normal": 0.9566579634464752
+        }
+      },
+      {
+        "seed": 2,
+        "train_windows": 3371,
+        "test_windows": 1310,
+        "accuracy": 0.950381679389313,
+        "f1_macro": 0.9038754503274425,
+        "f1_per_class": {
+          "Auth_Flood": 0.9931972789115646,
+          "Deauth_Flood": 0.9251101321585903,
+          "Evil_Twin": 0.9419795221843004,
+          "Kr00k": 0.9054054054054054,
+          "Krack": 0.6868686868686869,
+          "Normal": 0.9706916764361079
+        }
+      },
+      {
+        "seed": 3,
+        "train_windows": 3456,
+        "test_windows": 1225,
+        "accuracy": 0.9379591836734694,
+        "f1_macro": 0.8988870669237761,
+        "f1_per_class": {
+          "Auth_Flood": 1.0,
+          "Deauth_Flood": 0.9212827988338192,
+          "Evil_Twin": 0.8709677419354839,
+          "Kr00k": 0.835820895522388,
+          "Krack": 0.8,
+          "Normal": 0.9652509652509652
+        }
+      },
+      {
+        "seed": 4,
+        "train_windows": 2753,
+        "test_windows": 1928,
+        "accuracy": 0.9413900414937759,
+        "f1_macro": 0.8838573470881587,
+        "f1_per_class": {
+          "Auth_Flood": 0.9911504424778761,
+          "Deauth_Flood": 0.8903225806451613,
+          "Evil_Twin": 0.9037433155080213,
+          "Kr00k": 0.9010989010989011,
+          "Krack": 0.6514285714285715,
+          "Normal": 0.9654002713704206
+        }
+      },
+      {
+        "seed": 5,
+        "train_windows": 3404,
+        "test_windows": 1277,
+        "accuracy": 0.9584964761158966,
+        "f1_macro": 0.9529600377079968,
+        "f1_per_class": {
+          "Auth_Flood": 1.0,
+          "Deauth_Flood": 0.9361702127659575,
+          "Evil_Twin": 0.9169054441260746,
+          "Kr00k": 0.94,
+          "Krack": 0.9552238805970149,
+          "Normal": 0.9694606887589343
+        }
+      },
+      {
+        "seed": 6,
+        "train_windows": 3392,
+        "test_windows": 1289,
+        "accuracy": 0.9402637703646237,
+        "f1_macro": 0.8882685842051604,
+        "f1_per_class": {
+          "Auth_Flood": 0.9894736842105263,
+          "Deauth_Flood": 0.8676470588235294,
+          "Evil_Twin": 0.9245901639344263,
+          "Kr00k": 0.7954545454545454,
+          "Krack": 0.7777777777777778,
+          "Normal": 0.9746682750301568
+        }
+      },
+      {
+        "seed": 7,
+        "train_windows": 3483,
+        "test_windows": 1198,
+        "accuracy": 0.9432387312186978,
+        "f1_macro": 0.932379708804793,
+        "f1_per_class": {
+          "Auth_Flood": 1.0,
+          "Deauth_Flood": 0.9045226130653267,
+          "Evil_Twin": 0.8787878787878788,
+          "Kr00k": 0.9066666666666666,
+          "Krack": 0.9403973509933775,
+          "Normal": 0.963903743315508
+        }
+      },
+      {
+        "seed": 8,
+        "train_windows": 3248,
+        "test_windows": 1433,
+        "accuracy": 0.9672016748080949,
+        "f1_macro": 0.9188759732168714,
+        "f1_per_class": {
+          "Auth_Flood": 0.9770992366412213,
+          "Deauth_Flood": 0.9345794392523364,
+          "Evil_Twin": 0.9181494661921709,
+          "Kr00k": 0.7346938775510204,
+          "Krack": 0.9658536585365853,
+          "Normal": 0.9828801611278952
+        }
+      },
+      {
+        "seed": 9,
+        "train_windows": 3268,
+        "test_windows": 1413,
+        "accuracy": 0.9511677282377919,
+        "f1_macro": 0.9078850778123474,
+        "f1_per_class": {
+          "Auth_Flood": 1.0,
+          "Deauth_Flood": 0.8110236220472441,
+          "Evil_Twin": 0.9383561643835616,
+          "Kr00k": 0.7630057803468208,
+          "Krack": 0.9491525423728814,
+          "Normal": 0.9857723577235772
+        }
+      }
+    ],
+    "accuracy_mean": 0.9464335245402289,
+    "accuracy_std": 0.009703571889139801,
+    "accuracy_min": 0.9351585014409222,
+    "accuracy_max": 0.9672016748080949,
+    "f1_macro_mean": 0.9092290843240216,
+    "f1_macro_std": 0.01984825858017521,
+    "f1_macro_min": 0.8838573470881587,
+    "f1_macro_max": 0.9529600377079968,
+    "caveat": "TF-IDF vocabulary was fitted on the seed-42 training files, so splits with other seeds share that vocabulary."
+  },
+  "isolation_forest": {
+    "n_train_normal": 2211,
+    "contamination": 0.05,
+    "n_estimators": 150,
+    "false_positive_rate_on_normal": 0.03554724041159962,
+    "roc_auc_normal_vs_attack": 0.9190584203250081,
+    "detection_rate_per_class": {
+      "Auth_Flood": {
+        "windows": 78,
+        "flagged": 41,
+        "rate": 0.5256410256410257
+      },
+      "Deauth_Flood": {
+        "windows": 108,
+        "flagged": 34,
+        "rate": 0.3148148148148148
+      },
+      "Evil_Twin": {
+        "windows": 151,
+        "flagged": 4,
+        "rate": 0.026490066225165563
+      },
+      "Kr00k": {
+        "windows": 52,
+        "flagged": 51,
+        "rate": 0.9807692307692307
+      },
+      "Krack": {
+        "windows": 63,
+        "flagged": 0,
+        "rate": 0.0
+      }
+    },
+    "attack_windows_rf_called_normal": 2,
+    "of_those_if_flagged": 0,
+    "normal_windows_if_flagged": 38,
+    "normal_windows": 1069
+  },
+  "onnx": {
+    "size_bytes": 1111349,
+    "size_kb": 1085.3,
+    "label_agreement_with_sklearn": 1.0
+  },
+  "model_sizes": {
+    "model_rf.joblib_kb": 1959.8
+  },
+  "latency": {
+    "sklearn_predict_n_jobs_minus1": {
+      "mean_ms": 52.07182273999327,
+      "median_ms": 49.078463000114425,
+      "p95_ms": 92.28265185029159,
+      "runs": 300
+    },
+    "sklearn_predict_proba_n_jobs_minus1": {
+      "mean_ms": 52.4042487267252,
+      "median_ms": 54.35791500076448,
+      "p95_ms": 92.91235439941376,
+      "runs": 300
+    },
+    "sklearn_predict_n_jobs_1": {
+      "mean_ms": 8.739218353336279,
+      "median_ms": 8.648407500004396,
+      "p95_ms": 9.306547450705693,
+      "runs": 300
+    },
+    "sklearn_predict_proba_n_jobs_1": {
+      "mean_ms": 9.398444686667062,
+      "median_ms": 9.038314000463288,
+      "p95_ms": 11.71755320056036,
+      "runs": 300
+    },
+    "onnx_runtime_1_thread": {
+      "mean_ms": 0.031087823317648144,
+      "median_ms": 0.029967000045871828,
+      "p95_ms": 0.03556514957381296,
+      "runs": 300
+    }
+  },
+  "shap": {
+    "top5_per_class": {
+      "Auth_Flood": [
+        {
+          "feature": "tfidf_t0s0_b0_r0_p0_rt0_dm t0s1_b0_r0_p0_rt0_dl",
+          "mean_abs_shap": 0.04781549693335521
+        },
+        {
+          "feature": "tfidf_t0s0_b0_r0_p0_rt0_dm",
+          "mean_abs_shap": 0.034155648842336135
+        },
+        {
+          "feature": "tfidf_t0s1_b0_r0_p0_rt0_dl",
+          "mean_abs_shap": 0.028943930809060162
+        },
+        {
+          "feature": "tfidf_t0s8_b1_r0_p0_rt0_d0",
+          "mean_abs_shap": 0.02112519838630433
+        },
+        {
+          "feature": "tfidf_t0s8_b1_r0_p0_rt0_d0 t0s8_b1_r0_p0_rt0_d0",
+          "mean_abs_shap": 0.014151461442047469
+        }
+      ],
+      "Deauth_Flood": [
+        {
+          "feature": "tfidf_t0s8_b1_r0_p0_rt0_d0",
+          "mean_abs_shap": 0.033846105369251436
+        },
+        {
+          "feature": "frame_length_mean",
+          "mean_abs_shap": 0.02570182686226596
+        },
+        {
+          "feature": "deauth_disassoc_ratio",
+          "mean_abs_shap": 0.02379020131648219
+        },
+        {
+          "feature": "tfidf_t0s12_b0_r1_p0_rt0_dm",
+          "mean_abs_shap": 0.02367922465075694
+        },
+        {
+          "feature": "duration_mean",
+          "mean_abs_shap": 0.016980555668028162
+        }
+      ],
+      "Evil_Twin": [
+        {
+          "feature": "seq_anomaly_backward_ratio",
+          "mean_abs_shap": 0.030367499973807173
+        },
+        {
+          "feature": "duration_mean",
+          "mean_abs_shap": 0.029919776227679242
+        },
+        {
+          "feature": "inter_frame_time_mean",
+          "mean_abs_shap": 0.028220784378310645
+        },
+        {
+          "feature": "seq_anomaly_jump_ratio",
+          "mean_abs_shap": 0.02646285867128471
+        },
+        {
+          "feature": "frame_length_std",
+          "mean_abs_shap": 0.025577356096831143
+        }
+      ],
+      "Kr00k": [
+        {
+          "feature": "tfidf_t0s10_b0_r1_p0_rt0_dm t0s10_b0_r1_p0_rt0_dm t0s10_b0_r1_p0_rt0_dm",
+          "mean_abs_shap": 0.021249911086422896
+        },
+        {
+          "feature": "tfidf_t0s8_b1_r0_p0_rt0_d0",
+          "mean_abs_shap": 0.014158021215931106
+        },
+        {
+          "feature": "frame_length_mean",
+          "mean_abs_shap": 0.014067982645349367
+        },
+        {
+          "feature": "tfidf_t0s10_b0_r1_p0_rt0_dm t0s10_b0_r1_p0_rt0_dm",
+          "mean_abs_shap": 0.012994010705747579
+        },
+        {
+          "feature": "tfidf_t0s10_b0_r1_p0_rt0_dm t0s10_b0_r1_p0_rt0_dm t0s13_b0_r0_p1_rt0_dl",
+          "mean_abs_shap": 0.012291206336475454
+        }
+      ],
+      "Krack": [
+        {
+          "feature": "frame_length_mean",
+          "mean_abs_shap": 0.04746008211916849
+        },
+        {
+          "feature": "frame_length_std",
+          "mean_abs_shap": 0.03617720081432651
+        },
+        {
+          "feature": "seq_anomaly_jump_ratio",
+          "mean_abs_shap": 0.028622169227088465
+        },
+        {
+          "feature": "duration_mean",
+          "mean_abs_shap": 0.028583734710469093
+        },
+        {
+          "feature": "tfidf_t0s8_b1_r0_p0_rt0_d0",
+          "mean_abs_shap": 0.027369019634521742
+        }
+      ],
+      "Normal": [
+        {
+          "feature": "frame_length_mean",
+          "mean_abs_shap": 0.08001286407079533
+        },
+        {
+          "feature": "frame_length_std",
+          "mean_abs_shap": 0.065476501928446
+        },
+        {
+          "feature": "seq_anomaly_jump_ratio",
+          "mean_abs_shap": 0.05240770145920628
+        },
+        {
+          "feature": "seq_anomaly_backward_ratio",
+          "mean_abs_shap": 0.04925137792398327
+        },
+        {
+          "feature": "tfidf_t0s8_b1_r0_p0_rt0_d0",
+          "mean_abs_shap": 0.039678737611424715
+        }
+      ]
+    },
+    "magnitude_share_pct": {
+      "statistical": 57.438650705332975,
+      "tfidf": 42.561349294667025
+    }
+  }
+}

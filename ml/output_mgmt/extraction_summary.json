@@ -1,0 +1,1909 @@
+{
+  "window_sec": 1.0,
+  "attack_fraction": 0.05,
+  "management_frames_only": true,
+  "split": "by capture file",
+  "test_file_fraction": 0.3,
+  "seed": 42,
+  "windows_total": 4681,
+  "class_counts": {
+    "Normal": 3280,
+    "Deauth_Flood": 363,
+    "Auth_Flood": 186,
+    "Evil_Twin": 497,
+    "Krack": 160,
+    "Kr00k": 195
+  },
+  "files": [
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_0.csv",
+      "windows": 205,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_1.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_10.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_11.csv",
+      "windows": 11,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_12.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_13.csv",
+      "windows": 10,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_14.csv",
+      "windows": 13,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_15.csv",
+      "windows": 13,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_16.csv",
+      "windows": 12,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_17.csv",
+      "windows": 12,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_18.csv",
+      "windows": 14,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_19.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_2.csv",
+      "windows": 12,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_20.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_21.csv",
+      "windows": 12,
+      "split": "train",
+      "attack_windows": 5
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_22.csv",
+      "windows": 23,
+      "split": "train",
+      "attack_windows": 23
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_23.csv",
+      "windows": 16,
+      "split": "test",
+      "attack_windows": 16
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_24.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 8
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_25.csv",
+      "windows": 14,
+      "split": "test",
+      "attack_windows": 14
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_26.csv",
+      "windows": 12,
+      "split": "train",
+      "attack_windows": 12
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_27.csv",
+      "windows": 15,
+      "split": "test",
+      "attack_windows": 15
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_28.csv",
+      "windows": 15,
+      "split": "train",
+      "attack_windows": 15
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_29.csv",
+      "windows": 16,
+      "split": "train",
+      "attack_windows": 16
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_3.csv",
+      "windows": 8,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_30.csv",
+      "windows": 34,
+      "split": "train",
+      "attack_windows": 34
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_31.csv",
+      "windows": 21,
+      "split": "train",
+      "attack_windows": 21
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_32.csv",
+      "windows": 5,
+      "split": "train",
+      "attack_windows": 5
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_4.csv",
+      "windows": 19,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_5.csv",
+      "windows": 14,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_6.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_7.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_8.csv",
+      "windows": 11,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/1.Deauth/Deauth_9.csv",
+      "windows": 11,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_0.csv",
+      "windows": 196,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_1.csv",
+      "windows": 10,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_10.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_11.csv",
+      "windows": 11,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_12.csv",
+      "windows": 8,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_13.csv",
+      "windows": 11,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_14.csv",
+      "windows": 10,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_15.csv",
+      "windows": 6,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_16.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_17.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_18.csv",
+      "windows": 12,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_19.csv",
+      "windows": 11,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_2.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_20.csv",
+      "windows": 9,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_21.csv",
+      "windows": 6,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_22.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_23.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_24.csv",
+      "windows": 7,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_25.csv",
+      "windows": 8,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_26.csv",
+      "windows": 11,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_27.csv",
+      "windows": 10,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_28.csv",
+      "windows": 12,
+      "split": "train",
+      "attack_windows": 12
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_29.csv",
+      "windows": 12,
+      "split": "test",
+      "attack_windows": 12
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_3.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_30.csv",
+      "windows": 17,
+      "split": "train",
+      "attack_windows": 16
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_31.csv",
+      "windows": 27,
+      "split": "test",
+      "attack_windows": 27
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_32.csv",
+      "windows": 8,
+      "split": "test",
+      "attack_windows": 8
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_33.csv",
+      "windows": 10,
+      "split": "test",
+      "attack_windows": 10
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_34.csv",
+      "windows": 5,
+      "split": "train",
+      "attack_windows": 5
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_35.csv",
+      "windows": 6,
+      "split": "test",
+      "attack_windows": 6
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_36.csv",
+      "windows": 14,
+      "split": "train",
+      "attack_windows": 14
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_37.csv",
+      "windows": 32,
+      "split": "train",
+      "attack_windows": 32
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_38.csv",
+      "windows": 17,
+      "split": "train",
+      "attack_windows": 14
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_39.csv",
+      "windows": 23,
+      "split": "train",
+      "attack_windows": 19
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_4.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_40.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 4
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_5.csv",
+      "windows": 6,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_6.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_7.csv",
+      "windows": 16,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_8.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/2.Disas/Disas_9.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_0.csv",
+      "windows": 194,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_1.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_10.csv",
+      "windows": 6,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_11.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_12.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_13.csv",
+      "windows": 16,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_14.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_15.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_16.csv",
+      "windows": 10,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_17.csv",
+      "windows": 12,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_18.csv",
+      "windows": 10,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_19.csv",
+      "windows": 15,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_2.csv",
+      "windows": 6,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_20.csv",
+      "windows": 10,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_21.csv",
+      "windows": 11,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_22.csv",
+      "windows": 14,
+      "split": "train",
+      "attack_windows": 1
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_23.csv",
+      "windows": 12,
+      "split": "test",
+      "attack_windows": 12
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_24.csv",
+      "windows": 23,
+      "split": "train",
+      "attack_windows": 23
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_25.csv",
+      "windows": 16,
+      "split": "test",
+      "attack_windows": 16
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_26.csv",
+      "windows": 11,
+      "split": "train",
+      "attack_windows": 11
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_27.csv",
+      "windows": 11,
+      "split": "test",
+      "attack_windows": 11
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_28.csv",
+      "windows": 14,
+      "split": "train",
+      "attack_windows": 14
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_29.csv",
+      "windows": 17,
+      "split": "train",
+      "attack_windows": 17
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_3.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_30.csv",
+      "windows": 10,
+      "split": "test",
+      "attack_windows": 10
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_31.csv",
+      "windows": 11,
+      "split": "train",
+      "attack_windows": 11
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_32.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 9
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_33.csv",
+      "windows": 16,
+      "split": "train",
+      "attack_windows": 14
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_34.csv",
+      "windows": 16,
+      "split": "test",
+      "attack_windows": 16
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_35.csv",
+      "windows": 13,
+      "split": "test",
+      "attack_windows": 13
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_36.csv",
+      "windows": 13,
+      "split": "train",
+      "attack_windows": 8
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_4.csv",
+      "windows": 18,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_5.csv",
+      "windows": 17,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_6.csv",
+      "windows": 10,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_7.csv",
+      "windows": 11,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_8.csv",
+      "windows": 14,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/3.(Re)Assoc/(Re)Assoc_9.csv",
+      "windows": 13,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_0.csv",
+      "windows": 187,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_1.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_10.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_11.csv",
+      "windows": 8,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_12.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_13.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_14.csv",
+      "windows": 8,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_15.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_16.csv",
+      "windows": 15,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_17.csv",
+      "windows": 13,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_18.csv",
+      "windows": 10,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_19.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_2.csv",
+      "windows": 10,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_20.csv",
+      "windows": 10,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_21.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_22.csv",
+      "windows": 24,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_23.csv",
+      "windows": 14,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_24.csv",
+      "windows": 22,
+      "split": "train",
+      "attack_windows": 2
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_25.csv",
+      "windows": 14,
+      "split": "train",
+      "attack_windows": 2
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_26.csv",
+      "windows": 11,
+      "split": "train",
+      "attack_windows": 1
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_27.csv",
+      "windows": 12,
+      "split": "test",
+      "attack_windows": 4
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_28.csv",
+      "windows": 13,
+      "split": "train",
+      "attack_windows": 3
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_29.csv",
+      "windows": 20,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_3.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_30.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_31.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_32.csv",
+      "windows": 9,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_33.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 1
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_34.csv",
+      "windows": 11,
+      "split": "train",
+      "attack_windows": 3
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_35.csv",
+      "windows": 18,
+      "split": "train",
+      "attack_windows": 4
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_36.csv",
+      "windows": 9,
+      "split": "test",
+      "attack_windows": 3
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_37.csv",
+      "windows": 13,
+      "split": "train",
+      "attack_windows": 7
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_38.csv",
+      "windows": 15,
+      "split": "train",
+      "attack_windows": 8
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_39.csv",
+      "windows": 3,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_4.csv",
+      "windows": 10,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_5.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_6.csv",
+      "windows": 10,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_7.csv",
+      "windows": 10,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_8.csv",
+      "windows": 10,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/4.Rogue_AP/RogueAP_9.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_0.csv",
+      "windows": 187,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_1.csv",
+      "windows": 9,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_10.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_11.csv",
+      "windows": 7,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_12.csv",
+      "windows": 6,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_13.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_14.csv",
+      "windows": 16,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_15.csv",
+      "windows": 9,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_16.csv",
+      "windows": 10,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_17.csv",
+      "windows": 10,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_18.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_19.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_2.csv",
+      "windows": 5,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_20.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_21.csv",
+      "windows": 13,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_22.csv",
+      "windows": 13,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_23.csv",
+      "windows": 14,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_24.csv",
+      "windows": 10,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_25.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_26.csv",
+      "windows": 6,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_27.csv",
+      "windows": 5,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_28.csv",
+      "windows": 12,
+      "split": "train",
+      "attack_windows": 7
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_29.csv",
+      "windows": 12,
+      "split": "train",
+      "attack_windows": 12
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_3.csv",
+      "windows": 5,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_30.csv",
+      "windows": 11,
+      "split": "train",
+      "attack_windows": 11
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_31.csv",
+      "windows": 6,
+      "split": "train",
+      "attack_windows": 6
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_32.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 8
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_33.csv",
+      "windows": 5,
+      "split": "train",
+      "attack_windows": 5
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_34.csv",
+      "windows": 5,
+      "split": "test",
+      "attack_windows": 5
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_35.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 8
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_36.csv",
+      "windows": 17,
+      "split": "train",
+      "attack_windows": 17
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_37.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 9
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_38.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 7
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_39.csv",
+      "windows": 6,
+      "split": "train",
+      "attack_windows": 6
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_4.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_40.csv",
+      "windows": 11,
+      "split": "test",
+      "attack_windows": 11
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_41.csv",
+      "windows": 11,
+      "split": "test",
+      "attack_windows": 11
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_42.csv",
+      "windows": 16,
+      "split": "train",
+      "attack_windows": 16
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_43.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 7
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_44.csv",
+      "windows": 6,
+      "split": "test",
+      "attack_windows": 6
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_45.csv",
+      "windows": 6,
+      "split": "test",
+      "attack_windows": 6
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_46.csv",
+      "windows": 6,
+      "split": "train",
+      "attack_windows": 6
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_47.csv",
+      "windows": 6,
+      "split": "train",
+      "attack_windows": 6
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_48.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 9
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_49.csv",
+      "windows": 10,
+      "split": "test",
+      "attack_windows": 10
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_5.csv",
+      "windows": 8,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_50.csv",
+      "windows": 6,
+      "split": "train",
+      "attack_windows": 6
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_51.csv",
+      "windows": 10,
+      "split": "test",
+      "attack_windows": 10
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_52.csv",
+      "windows": 10,
+      "split": "train",
+      "attack_windows": 10
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_53.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 8
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_54.csv",
+      "windows": 19,
+      "split": "train",
+      "attack_windows": 15
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_55.csv",
+      "windows": 12,
+      "split": "test",
+      "attack_windows": 12
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_56.csv",
+      "windows": 17,
+      "split": "train",
+      "attack_windows": 17
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_57.csv",
+      "windows": 14,
+      "split": "test",
+      "attack_windows": 4
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_58.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_59.csv",
+      "windows": 11,
+      "split": "test",
+      "attack_windows": 10
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_6.csv",
+      "windows": 14,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_60.csv",
+      "windows": 18,
+      "split": "train",
+      "attack_windows": 17
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_61.csv",
+      "windows": 12,
+      "split": "test",
+      "attack_windows": 12
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_62.csv",
+      "windows": 5,
+      "split": "train",
+      "attack_windows": 5
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_63.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 9
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_64.csv",
+      "windows": 8,
+      "split": "test",
+      "attack_windows": 8
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_65.csv",
+      "windows": 10,
+      "split": "train",
+      "attack_windows": 8
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_66.csv",
+      "windows": 14,
+      "split": "train",
+      "attack_windows": 13
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_67.csv",
+      "windows": 19,
+      "split": "test",
+      "attack_windows": 19
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_68.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 8
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_69.csv",
+      "windows": 11,
+      "split": "test",
+      "attack_windows": 11
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_7.csv",
+      "windows": 14,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_70.csv",
+      "windows": 16,
+      "split": "train",
+      "attack_windows": 16
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_71.csv",
+      "windows": 17,
+      "split": "train",
+      "attack_windows": 17
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_72.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 9
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_73.csv",
+      "windows": 10,
+      "split": "train",
+      "attack_windows": 10
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_74.csv",
+      "windows": 9,
+      "split": "test",
+      "attack_windows": 9
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_75.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 7
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_8.csv",
+      "windows": 16,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/12.Evil_Twin/Evil_Twin_9.csv",
+      "windows": 11,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_0.csv",
+      "windows": 91,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_1.csv",
+      "windows": 18,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_10.csv",
+      "windows": 6,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_11.csv",
+      "windows": 7,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_12.csv",
+      "windows": 13,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_13.csv",
+      "windows": 20,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_14.csv",
+      "windows": 13,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_15.csv",
+      "windows": 13,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_16.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_17.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_18.csv",
+      "windows": 11,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_19.csv",
+      "windows": 23,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_2.csv",
+      "windows": 85,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_20.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_21.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_22.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_23.csv",
+      "windows": 9,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_24.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_25.csv",
+      "windows": 50,
+      "split": "test",
+      "attack_windows": 29
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_26.csv",
+      "windows": 25,
+      "split": "train",
+      "attack_windows": 25
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_27.csv",
+      "windows": 51,
+      "split": "test",
+      "attack_windows": 34
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_28.csv",
+      "windows": 77,
+      "split": "train",
+      "attack_windows": 72
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_3.csv",
+      "windows": 13,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_4.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_5.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_6.csv",
+      "windows": 14,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_7.csv",
+      "windows": 13,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_8.csv",
+      "windows": 9,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/5.Krack/Krack_9.csv",
+      "windows": 11,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_0.csv",
+      "windows": 193,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_1.csv",
+      "windows": 5,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_10.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_11.csv",
+      "windows": 4,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_12.csv",
+      "windows": 5,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_13.csv",
+      "windows": 5,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_14.csv",
+      "windows": 6,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_15.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_16.csv",
+      "windows": 8,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_17.csv",
+      "windows": 14,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_18.csv",
+      "windows": 6,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_19.csv",
+      "windows": 14,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_2.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_20.csv",
+      "windows": 9,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_21.csv",
+      "windows": 7,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_22.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_23.csv",
+      "windows": 8,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_24.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_25.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_26.csv",
+      "windows": 7,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_27.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_28.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_29.csv",
+      "windows": 11,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_3.csv",
+      "windows": 7,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_30.csv",
+      "windows": 13,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_31.csv",
+      "windows": 11,
+      "split": "train",
+      "attack_windows": 10
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_32.csv",
+      "windows": 5,
+      "split": "test",
+      "attack_windows": 5
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_33.csv",
+      "windows": 6,
+      "split": "train",
+      "attack_windows": 6
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_34.csv",
+      "windows": 11,
+      "split": "train",
+      "attack_windows": 11
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_35.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 7
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_36.csv",
+      "windows": 6,
+      "split": "train",
+      "attack_windows": 6
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_37.csv",
+      "windows": 6,
+      "split": "test",
+      "attack_windows": 6
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_38.csv",
+      "windows": 7,
+      "split": "test",
+      "attack_windows": 7
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_39.csv",
+      "windows": 6,
+      "split": "test",
+      "attack_windows": 6
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_4.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_40.csv",
+      "windows": 6,
+      "split": "test",
+      "attack_windows": 6
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_41.csv",
+      "windows": 7,
+      "split": "test",
+      "attack_windows": 7
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_42.csv",
+      "windows": 5,
+      "split": "train",
+      "attack_windows": 5
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_43.csv",
+      "windows": 6,
+      "split": "train",
+      "attack_windows": 6
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_44.csv",
+      "windows": 5,
+      "split": "train",
+      "attack_windows": 5
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_45.csv",
+      "windows": 6,
+      "split": "train",
+      "attack_windows": 6
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_46.csv",
+      "windows": 6,
+      "split": "train",
+      "attack_windows": 6
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_47.csv",
+      "windows": 5,
+      "split": "train",
+      "attack_windows": 5
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_48.csv",
+      "windows": 5,
+      "split": "train",
+      "attack_windows": 5
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_49.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 7
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_5.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_50.csv",
+      "windows": 10,
+      "split": "train",
+      "attack_windows": 10
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_51.csv",
+      "windows": 5,
+      "split": "test",
+      "attack_windows": 5
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_52.csv",
+      "windows": 12,
+      "split": "train",
+      "attack_windows": 12
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_53.csv",
+      "windows": 13,
+      "split": "train",
+      "attack_windows": 12
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_54.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 9
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_55.csv",
+      "windows": 8,
+      "split": "train",
+      "attack_windows": 8
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_56.csv",
+      "windows": 7,
+      "split": "train",
+      "attack_windows": 7
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_57.csv",
+      "windows": 16,
+      "split": "test",
+      "attack_windows": 10
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_58.csv",
+      "windows": 1,
+      "split": "test",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_6.csv",
+      "windows": 5,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_7.csv",
+      "windows": 5,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_8.csv",
+      "windows": 5,
+      "split": "train",
+      "attack_windows": 0
+    },
+    {
+      "file": "ml/dataset/archive/CSV/6.Kr00k/Kr00k_9.csv",
+      "windows": 9,
+      "split": "train",
+      "attack_windows": 0
+    }
+  ]
+}
