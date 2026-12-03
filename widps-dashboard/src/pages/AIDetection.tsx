@@ -8,6 +8,7 @@ interface AiPrediction {
   threat_score: number;
   inference_ms: number;
   frame_count: number;
+  isolation_forest?: { is_anomaly: boolean; confidence: number; anomaly_score: number };
 }
 
 interface PredictionHistoryItem {
@@ -32,6 +33,11 @@ interface ConfusionMatrixData {
   labels: string[];
   accuracy: number;
   total_samples: number;
+  f1_macro?: number;
+  method?: string;
+  model_dir?: string;
+  test_files?: number;
+  grouped_cv?: { scheme: string; accuracy_mean: number; f1_macro_mean: number };
 }
 
 async function fetchAi<T>(endpoint: string): Promise<T | null> {
@@ -93,7 +99,7 @@ export default function AIDetection() {
         <div>
           <h1 className="text-xl font-semibold">AI Detection Engine</h1>
           <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-            Real-time ONNX ML classifier + composite threat scoring.
+            Random Forest classifier (scikit-learn, Python process) + composite threat scoring.
           </p>
         </div>
         <span className={`px-3 py-1 rounded-full text-xs font-medium border ${
@@ -114,6 +120,11 @@ export default function AIDetection() {
           <p className={`text-lg font-bold ${prediction?.label === 'Normal' ? 'text-[var(--color-accent-green)]' : 'text-[var(--color-accent-danger)]'}`}>
             {prediction?.label || 'Waiting...'}
           </p>
+          {prediction?.isolation_forest && (
+            <p className="text-[10px] text-[var(--color-text-muted)] mt-1">
+              Isolation Forest: {prediction.isolation_forest.is_anomaly ? 'anomalous window' : 'within normal range'} (score {prediction.isolation_forest.anomaly_score.toFixed(3)})
+            </p>
+          )}
         </Card>
         <Card className="p-4" delay={0.04}>
           <div className="flex items-center gap-2 mb-2">
@@ -200,7 +211,7 @@ export default function AIDetection() {
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
           <div className="p-3 rounded bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
             <p className="font-semibold text-[var(--color-text)]">Architecture</p>
-            <p className="text-[var(--color-text-muted)] mt-1">Random Forest (30 trees, depth 10) exported to ONNX. NLP-inspired TF-IDF n-gram tokenization.</p>
+            <p className="text-[var(--color-text-muted)] mt-1">Random Forest (150 trees, depth 15) on 1-second windows: 20 window statistics + 100 TF-IDF frame-token n-grams. SHAP explains confident attack predictions.</p>
           </div>
           <div className="p-3 rounded bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
             <p className="font-semibold text-[var(--color-text)]">Classes (6)</p>
@@ -208,7 +219,11 @@ export default function AIDetection() {
           </div>
           <div className="p-3 rounded bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
             <p className="font-semibold text-[var(--color-text)]">Performance</p>
-            <p className="text-[var(--color-text-muted)] mt-1">Unseen capture files: accuracy 0.94, macro F1 0.86 (management frames only). 120 features (20 stats + 100 TF-IDF)</p>
+            <p className="text-[var(--color-text-muted)] mt-1">
+              {confusionMatrix
+                ? `Accuracy ${(confusionMatrix.accuracy * 100).toFixed(1)}%${confusionMatrix.f1_macro !== undefined ? `, macro F1 ${confusionMatrix.f1_macro.toFixed(3)}` : ''} on ${confusionMatrix.total_samples} windows${confusionMatrix.test_files ? ` from ${confusionMatrix.test_files} unseen capture files` : ''}.`
+                : 'No evaluation report for the model in use.'}
+            </p>
           </div>
         </div>
       </Card>
@@ -225,7 +240,7 @@ export default function AIDetection() {
           </div>
           <div className="p-3 rounded bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
             <p className="font-semibold text-[var(--color-text)]">Layer 2: ML Classification</p>
-            <p className="text-[var(--color-text-muted)] mt-1">ONNX Random Forest with NLP frame tokenization. 1-second inference windows.</p>
+            <p className="text-[var(--color-text-muted)] mt-1">Random Forest on frame-token n-grams and window statistics, 1-second windows; secondary evidence for the threat score.</p>
           </div>
           <div className="p-3 rounded bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
             <p className="font-semibold text-[var(--color-text)]">Layer 3: Composite Scoring</p>
@@ -243,9 +258,17 @@ export default function AIDetection() {
               <h3 className="text-sm font-semibold">Confusion Matrix</h3>
             </div>
             <span className="text-xs data-mono text-[var(--color-accent-green)]">
-              Accuracy: {(confusionMatrix.accuracy * 100).toFixed(2)}% ({confusionMatrix.total_samples} samples)
+              Accuracy: {(confusionMatrix.accuracy * 100).toFixed(2)}%
+              {confusionMatrix.f1_macro !== undefined && <> • macro F1 {confusionMatrix.f1_macro.toFixed(4)}</>} ({confusionMatrix.total_samples} windows)
             </span>
           </div>
+          {confusionMatrix.method && (
+            <p className="text-[10px] text-[var(--color-text-muted)] -mt-2 mb-3">
+              {confusionMatrix.method}.
+              {confusionMatrix.grouped_cv && <> {confusionMatrix.grouped_cv.scheme}: accuracy {(confusionMatrix.grouped_cv.accuracy_mean * 100).toFixed(1)}%, macro F1 {confusionMatrix.grouped_cv.f1_macro_mean.toFixed(3)}.</>}
+              {confusionMatrix.model_dir && <> Model: {confusionMatrix.model_dir}.</>}
+            </p>
+          )}
           <div className="overflow-x-auto">
             <table className="text-[11px] border-collapse">
               <thead>

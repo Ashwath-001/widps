@@ -370,27 +370,10 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
             (200, serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into()))
         }
         "/api/ai/accuracy" => {
-            // Run inference.py --evaluate-json and return confusion matrix
-            let python = if std::path::Path::new("ml/.venv/bin/python").exists() {
-                "ml/.venv/bin/python"
-            } else {
-                "python3"
-            };
-            let output = std::process::Command::new(python)
-                .args(&["ml/inference.py", "--evaluate-json"])
-                .output();
-            match output {
-                Ok(o) if o.status.success() => {
-                    let json_str = String::from_utf8_lossy(&o.stdout).to_string();
-                    (200, json_str)
-                }
-                Ok(o) => {
-                    let err = String::from_utf8_lossy(&o.stderr).to_string();
-                    (500, format!("{{\"error\":\"evaluation failed\",\"detail\":\"{}\"}}", err.replace('"', "\\\"").chars().take(200).collect::<String>()))
-                }
-                Err(e) => {
-                    (500, format!("{{\"error\":\"failed to spawn python\",\"detail\":\"{}\"}}", e))
-                }
+            // Cached evaluation of the model in use (written at training time); never runs Python per request.
+            match crate::ml::bridge::load_evaluation(&crate::ml::bridge::model_dir()) {
+                Ok(v) => (200, v.to_string()),
+                Err(e) => (404, serde_json::json!({"error": e}).to_string()),
             }
         }
         "/api/threats" => {

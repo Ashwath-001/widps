@@ -76,6 +76,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/audit/verify", get(v1_audit_verify))
         .route("/api/v1/audit/log", get(v1_audit_log))
         .route("/api/v1/logs", get(v1_logs))
+        .route("/api/v1/ai/explanations", get(v1_explanations))
+        .route("/api/v1/ai/evaluation", get(v1_evaluation))
         .fallback(legacy)
         .layer(axum::middleware::map_response(security_headers))
         .layer(axum::middleware::from_fn(request_id))
@@ -660,6 +662,29 @@ async fn v1_logs(State(st): State<AppState>, req: Request) -> Response {
     }
 }
 
+/// GET /api/v1/ai/explanations?limit=&before_id=
+async fn v1_explanations(State(st): State<AppState>, req: Request) -> Response {
+    let a = match guard(&st, req).await { Ok(a) => a, Err(r) => return r };
+    let q = query_map(&a.parts);
+    let limit = match parse_limit(&a.ctx, &q, 50) { Ok(v) => v, Err(r) => return r };
+    let before_id = match q.get("before_id").map(|v| parse_id(&a.ctx, v)).transpose() { Ok(v) => v, Err(r) => return r };
+    match db_call(&st, move |db| db.list_explanations(before_id, limit)).await {
+        Ok(items) => {
+            let next = (items.len() as u32 == limit).then(|| items.last().map(|e| e.id)).flatten();
+            json_ok(StatusCode::OK, serde_json::json!({ "items": items, "next_before_id": next }).to_string())
+        }
+        Err(e) => a.ctx.err(e),
+    }
+}
+
+async fn v1_evaluation(State(st): State<AppState>, req: Request) -> Response {
+    let a = match guard(&st, req).await { Ok(a) => a, Err(r) => return r };
+    match crate::ml::bridge::load_evaluation(&crate::ml::bridge::model_dir()) {
+        Ok(v) => json_ok(StatusCode::OK, v.to_string()),
+        Err(e) => a.ctx.err(ApiError::not_found(e)),
+    }
+}
+
 /// Last `max` bytes of a file, starting at a line boundary.
 fn read_tail(path: &str, max: u64) -> String {
     use std::io::{Read, Seek, SeekFrom};
@@ -708,6 +733,8 @@ pub fn openapi_doc() -> serde_json::Value {
             "/api/v1/audit/verify": { "get": op("Verify the alert and audit hash chains") },
             "/api/v1/audit/log": { "get": op("Audit log newest first; query: limit, before_id (admin)") },
             "/api/v1/logs": { "get": op("Structured logs for today; query: level, service, limit, offset") },
+            "/api/v1/ai/explanations": { "get": op("SHAP explanations for ML predictions, newest first; query: limit (1-500), before_id") },
+            "/api/v1/ai/evaluation": { "get": op("Cached hold-out evaluation of the model in use (accuracy, macro F1, confusion matrix, method)") },
             "/api/v1/openapi.json": { "get": op("This document") },
             "/api/v1/{legacy}": { "get": op("Every other /api/<path> route is also served as /api/v1/<path> with v1 error bodies; these keep their legacy response shapes until ported") }
         }
@@ -1263,6 +1290,33 @@ mod tests {
         st.ctx.runtime.set_ml_running(true);
         let (_, v) = json_of(&st, authed("GET", "/api/status", &l).body(Body::empty()).unwrap()).await;
         assert_eq!((v["monitoringActive"].as_bool(), v["aiModelStatus"].as_str()), (Some(true), Some("Running (Random Forest)")));
+    }
+
+    #[tokio::test]
+    async fn v1_explanations_list_stored_shap_with_paging() {
+        let st = state();
+        {
+            let db = st.ctx.database.lock().unwrap();
+            for i in 0..3 {
+                let pid = db.insert_ml_prediction("Deauth_Flood", 0.9, 80, 50, Some("AA:BB:CC:DD:EE:01")).unwrap();
+                db.insert_shap_explanation(&crate::store::db::NewExplanation {
+                    prediction_id: pid, bssid: Some("AA:BB:CC:DD:EE:01"), label: "Deauth_Flood", confidence: 0.9,
+                    top_features_json: &format!(r#"[{{"feature":"f{}","shap_value":0.1}}]"#, i), full_json: "{}",
+                    base_value: Some(0.2), explain_ms: Some(30.0), model_dir: Some("ml/output_mgmt"),
+                }).unwrap();
+            }
+        }
+        let l = login_as(&st, "viewer").await;
+        let (s, v) = json_of(&st, authed("GET", "/api/v1/ai/explanations?limit=2", &l).body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::OK, "{}", v);
+        assert_eq!(v["items"].as_array().unwrap().len(), 2);
+        assert_eq!(v["items"][0]["top_features"][0]["feature"], "f2", "top_features is parsed JSON, newest first");
+        assert_eq!(v["items"][0]["bssid"], "AA:BB:CC:DD:EE:01");
+        let next = v["next_before_id"].as_i64().unwrap();
+        let (_, v2) = json_of(&st, authed("GET", &format!("/api/v1/ai/explanations?before_id={}", next), &l).body(Body::empty()).unwrap()).await;
+        assert_eq!(v2["items"].as_array().unwrap().len(), 1);
+        let (s, _) = json_of(&st, req("GET", "/api/v1/ai/explanations").body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
     }
 }
 

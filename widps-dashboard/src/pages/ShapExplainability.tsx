@@ -4,59 +4,74 @@ import Card from '../components/common/Card';
 
 interface ShapFeature {
   feature: string;
+  readable?: string;
   shap_value: number;
   feature_value: number;
   contribution_pct: number;
-  direction: 'attack' | 'normal';
+  /** 'supports' raises the probability of the predicted label; older records used 'attack'/'normal'. */
+  direction: 'supports' | 'opposes' | 'attack' | 'normal';
 }
 
-interface ShapRecord {
-  timestamp: string;
-  prediction_label: string;
+interface ExplanationV1 {
+  id: number;
+  time: string;
+  label: string;
   confidence: number;
-  top_features: string; // JSON string
-  shap_values: string;  // JSON string
+  prediction_id: number | null;
+  bssid: string | null;
+  base_value: number | null;
+  explain_ms: number | null;
+  model_dir: string | null;
+  top_features: ShapFeature[];
 }
 
 interface ParsedShap {
+  id: number;
   timestamp: string;
   label: string;
   confidence: number;
+  bssid: string | null;
+  baseValue: number | null;
+  explainMs: number | null;
+  modelDir: string | null;
   features: ShapFeature[];
 }
 
-async function fetchShap(): Promise<ParsedShap[]> {
-  const tryParse = (raw: ShapRecord[]): ParsedShap[] => raw.map(r => ({
-    timestamp: r.timestamp,
-    label: r.prediction_label,
-    confidence: r.confidence,
-    features: (() => { try { return JSON.parse(r.top_features); } catch { return []; } })(),
-  }));
-
+async function fetchShap(): Promise<ParsedShap[] | null> {
   try {
-    const res = await fetch('/api/ai/shap');
-    if (res.ok) return tryParse(await res.json());
-  } catch { /* fallback */ }
-  const candidates: string[] = []; // same-origin only: the API has no CORS
-  for (const base of candidates) {
-    try {
-      const res = await fetch(`${base}/api/ai/shap`);
-      if (res.ok) return tryParse(await res.json());
-    } catch { /* next */ }
+    const res = await fetch('/api/v1/ai/explanations?limit=50');
+    if (!res.ok) return null;
+    const body = await res.json();
+    const items: ExplanationV1[] = Array.isArray(body?.items) ? body.items : [];
+    return items.map((r) => ({
+      id: r.id,
+      timestamp: r.time,
+      label: r.label,
+      confidence: r.confidence,
+      bssid: r.bssid,
+      baseValue: r.base_value,
+      explainMs: r.explain_ms,
+      modelDir: r.model_dir,
+      features: Array.isArray(r.top_features) ? r.top_features : [],
+    }));
+  } catch {
+    return null;
   }
-  return [];
 }
 
 function FeatureBar({ feature }: { feature: ShapFeature }) {
   const maxWidth = 80;
   const width = Math.min(feature.contribution_pct, 100) * (maxWidth / 100);
-  const isAttack = feature.direction === 'attack';
+  const isAttack = feature.direction === 'supports' || feature.direction === 'attack';
 
   return (
     <div className="flex items-center gap-2 py-1.5 flex-wrap sm:flex-nowrap">
-      <div className="w-full sm:w-[180px] shrink-0 sm:text-right">
-        <span className="text-[11px] font-mono text-[var(--color-text-secondary)] truncate block">
-          {feature.feature}
+      <div className="w-full sm:w-[260px] shrink-0 sm:text-right">
+        <span className="text-[11px] text-[var(--color-text-secondary)] block break-words" title={feature.feature}>
+          {feature.readable || feature.feature}
+        </span>
+        <span className="text-[10px] font-mono text-[var(--color-text-muted)] block truncate">
+          {feature.feature} = {feature.feature_value}
         </span>
       </div>
       <div className="flex-1 flex items-center gap-2 w-full min-w-0">
@@ -92,7 +107,7 @@ export default function ShapExplainability() {
     let cancelled = false;
     const poll = async () => {
       const data = await fetchShap();
-      if (!cancelled && data.length > 0) setExplanations(data);
+      if (!cancelled && data) setExplanations(data);
       if (!cancelled) setTimeout(poll, 5000);
     };
     poll();
@@ -119,9 +134,9 @@ export default function ShapExplainability() {
         <div className="text-xs text-[var(--color-text-secondary)]">
           <p className="font-medium text-[var(--color-text)]">What are SHAP values?</p>
           <p className="mt-1">
-            SHAP (SHapley Additive exPlanations) assigns each feature a value showing how much it pushed
-            the prediction toward "attack" (red, positive) or "normal" (green, negative).
-            Higher absolute value = more influence on the decision.
+            SHAP (SHapley Additive exPlanations) gives each feature a value showing how much it raised (red, positive)
+            or lowered (green, negative) the probability of the predicted label for that 1-second window. The base value
+            plus all contributions equals the predicted probability.
           </p>
         </div>
       </Card>
@@ -135,7 +150,7 @@ export default function ShapExplainability() {
               <div className="flex gap-2 flex-wrap">
                 {explanations.slice(0, 10).map((ex, i) => (
                   <button
-                    key={i}
+                    key={ex.id}
                     onClick={() => setSelected(i)}
                     className={`px-3 py-1.5 rounded text-xs font-medium border transition-all ${
                       selected === i
@@ -161,6 +176,12 @@ export default function ShapExplainability() {
                   </h3>
                   <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
                     Confidence: {(current.confidence * 100).toFixed(1)}% • Time: {current.timestamp}
+                    {current.bssid && <> • BSSID: <span className="data-mono">{current.bssid}</span></>}
+                  </p>
+                  <p className="text-[10px] text-[var(--color-text-muted)] mt-0.5">
+                    {current.baseValue !== null && <>Base value {current.baseValue.toFixed(3)} • </>}
+                    {current.explainMs !== null && <>computed in {current.explainMs.toFixed(0)} ms • </>}
+                    model {current.modelDir || 'unknown'}
                   </p>
                 </div>
                 <div className="text-right">
@@ -172,7 +193,7 @@ export default function ShapExplainability() {
               {/* Feature importance bars */}
               <div className="space-y-0.5">
                 <div className="hidden sm:flex items-center gap-2 py-1 mb-2 border-b border-[var(--color-border-soft)]">
-                  <div className="w-[180px] shrink-0 text-right text-[10px] font-medium text-[var(--color-text-muted)] uppercase">
+                  <div className="w-[260px] shrink-0 text-right text-[10px] font-medium text-[var(--color-text-muted)] uppercase">
                     Feature Name
                   </div>
                   <div className="flex-1 text-[10px] font-medium text-[var(--color-text-muted)] uppercase">
@@ -189,10 +210,10 @@ export default function ShapExplainability() {
               {/* Legend */}
               <div className="mt-4 flex items-center gap-6 text-[10px] text-[var(--color-text-muted)]">
                 <span className="flex items-center gap-1">
-                  <span className="w-3 h-3 rounded bg-red-500/60" /> Pushes toward attack classification
+                  <span className="w-3 h-3 rounded bg-red-500/60" /> Raises the probability of {current.label}
                 </span>
                 <span className="flex items-center gap-1">
-                  <span className="w-3 h-3 rounded bg-green-500/60" /> Pushes toward normal classification
+                  <span className="w-3 h-3 rounded bg-green-500/60" /> Lowers the probability of {current.label}
                 </span>
               </div>
             </Card>
@@ -203,7 +224,7 @@ export default function ShapExplainability() {
           <BrainCircuit size={40} className="mx-auto text-[var(--color-text-muted)] mb-3" />
           <p className="text-sm text-[var(--color-text-secondary)]">No SHAP explanations yet</p>
           <p className="text-xs text-[var(--color-text-muted)] mt-1">
-            Explanations are generated when the ML model detects an attack with confidence &gt; 50%.
+            An explanation is stored each time the ML model predicts an attack with at least 50% confidence.
           </p>
         </Card>
       )}
