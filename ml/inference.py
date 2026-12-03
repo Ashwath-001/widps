@@ -46,7 +46,7 @@ class WIDPSClassifier:
         if enable_shap:
             try:
                 from shap_explainer import ShapExplainer
-                self.shap_explainer = ShapExplainer()
+                self.shap_explainer = ShapExplainer(self.model, self.label_encoder, self.feature_names)
                 sys.stderr.write("[Model] SHAP explainer loaded successfully\n")
             except ImportError:
                 sys.stderr.write("[Model] SHAP not available (install: pip install shap)\n")
@@ -195,6 +195,7 @@ class WIDPSClassifier:
                     "top_features": explanation["top_features"],
                     "base_value": explanation["base_value"],
                     "explain_ms": explanation["explain_ms"],
+                    "model_dir": str(OUTPUT_DIR),
                 }
             except Exception as e:
                 sys.stderr.write(f"[SHAP-warn] Explanation failed: {e}\n")
@@ -248,7 +249,7 @@ def evaluate_json():
         return
 
     test_df = pd.read_csv(test_path)
-    feature_cols = [c for c in test_df.columns if c not in ("label", "label_name")]
+    feature_cols = [c for c in test_df.columns if c not in ("label", "label_name", "file", "folder")]
 
     X_test = test_df[feature_cols].values
     y_true = test_df["label_name"].values if "label_name" in test_df.columns else test_df["label"].values

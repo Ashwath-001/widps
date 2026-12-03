@@ -1,7 +1,6 @@
-"""WIDPS SHAP Explainability Module"""
-
 import json
 import os
+import re
 import sys
 import time
 import numpy as np
@@ -22,93 +21,121 @@ LABEL_ENCODER_PATH = OUTPUT_DIR / "label_encoder.joblib"
 FEATURE_NAMES_PATH = OUTPUT_DIR / "feature_names.txt"
 
 
+SUBTYPE_NAMES = {0: "assoc request", 1: "assoc response", 2: "reassoc request", 3: "reassoc response",
+                 4: "probe request", 5: "probe response", 8: "beacon", 9: "ATIM", 10: "disassociation",
+                 11: "authentication", 12: "deauthentication", 13: "action"}
+DURATION_NAMES = {"0": "zero duration", "l": "duration <100us", "m": "duration 100-499us", "h": "duration >=500us"}
+_TOKEN = re.compile(r"^t(\d+)s(\d+)_b(\d)_r(\d)_p(\d)_rt(\d)_d([0lmh])$")
+
+
+def describe_token(tok: str) -> str:
+    """Plain-language reading of one frame token such as t0s12_b1_r1_p0_rt0_d0."""
+    m = _TOKEN.match(tok.strip().lower())
+    if not m:
+        return tok
+    ftype, sub, bcast, reason, prot, retry, dur = m.groups()
+    kind = SUBTYPE_NAMES.get(int(sub), f"subtype {sub}") if ftype == "0" else f"type {ftype} subtype {sub}"
+    parts = [kind, "broadcast" if bcast == "1" else "unicast"]
+    if reason == "1":
+        parts.append("with reason code")
+    if prot == "1":
+        parts.append("protected")
+    if retry == "1":
+        parts.append("retry")
+    parts.append(DURATION_NAMES[dur])
+    return ", ".join(parts)
+
+
+def describe_feature(name: str) -> str:
+    """Readable name for a model feature; TF-IDF n-grams become 'A, then B'."""
+    if not name.startswith("tfidf_"):
+        return name.replace("_", " ")
+    toks = name[len("tfidf_"):].split(" ")
+    words = {1: "frame", 2: "frame pair", 3: "frame sequence"}.get(len(toks), "frames")
+    return f"{words}: " + " -> ".join(describe_token(t) for t in toks)
+
+
+def _class_matrix(shap_values, class_idx: int, n_classes: int):
+    """SHAP values for one class and one sample, for both the list and the 3-D array output of shap."""
+    if isinstance(shap_values, list):
+        return np.asarray(shap_values[class_idx])[0]
+    arr = np.asarray(shap_values)
+    if arr.ndim == 3 and arr.shape[2] == n_classes:
+        return arr[0, :, class_idx]
+    if arr.ndim == 3:
+        return arr[class_idx, 0, :]
+    return arr[0]
+
+
 class ShapExplainer:
     """Wraps SHAP TreeExplainer for the WIDPS Random Forest model."""
 
-    def __init__(self):
+    def __init__(self, model=None, label_encoder=None, feature_names=None):
         if not SHAP_AVAILABLE:
             raise ImportError("shap package required: pip install shap")
 
-        self.model = joblib.load(MODEL_PATH)
-        self.label_encoder = joblib.load(LABEL_ENCODER_PATH)
-        self.feature_names = FEATURE_NAMES_PATH.read_text().strip().split("\n")
+        # Reuse the classifier's objects when given, so the model is loaded once.
+        self.model = model if model is not None else joblib.load(MODEL_PATH)
+        self.label_encoder = label_encoder if label_encoder is not None else joblib.load(LABEL_ENCODER_PATH)
+        self.feature_names = feature_names if feature_names is not None else FEATURE_NAMES_PATH.read_text().strip().split("\n")
         self.classes = self.label_encoder.classes_
 
-        # TreeExplainer is fast for Random Forest (exact SHAP values)
         sys.stderr.write("[SHAP] Initializing TreeExplainer...\n")
         self.explainer = shap.TreeExplainer(self.model)
         sys.stderr.write(f"[SHAP] Ready. Features: {len(self.feature_names)}, Classes: {self.classes.tolist()}\n")
 
     def explain(self, features: np.ndarray, top_k: int = 10) -> dict:
-        """Compute SHAP values for a single prediction."""
+        """SHAP attributions for one window, relative to the predicted class."""
         if features.ndim == 1:
             features = features.reshape(1, -1)
 
         t0 = time.perf_counter()
-
-        # Get prediction
-        prediction = self.model.predict(features)[0]
         probabilities = self.model.predict_proba(features)[0]
-        label = self.label_encoder.inverse_transform([prediction])[0]
-        confidence = float(probabilities[prediction])
-
-        # Compute SHAP values
-        shap_values = self.explainer.shap_values(features)
-
+        pred_idx = int(np.argmax(probabilities))
+        label = self.label_encoder.inverse_transform([self.model.classes_[pred_idx]])[0]
+        confidence = float(probabilities[pred_idx])
+        shap_values = self.explainer.shap_values(features, check_additivity=False)
         explain_ms = (time.perf_counter() - t0) * 1000
+        n_classes = len(self.model.classes_)
 
-        # shap_values is a list of arrays, one per class
-        if isinstance(shap_values, list):
-            class_shap = shap_values[prediction][0]
-        else:
-            class_shap = shap_values[0]
-
-        # Get top-K features by absolute SHAP value
+        class_shap = _class_matrix(shap_values, pred_idx, n_classes)
         abs_shap = np.abs(class_shap)
-        top_indices = np.argsort(abs_shap)[::-1][:top_k]
-
+        total = float(abs_shap.sum())
         top_features = []
-        for idx in top_indices:
-            feature_name = self.feature_names[idx] if idx < len(self.feature_names) else f"feature_{idx}"
-            shap_val = float(class_shap[idx])
-            feature_val = float(features[0, idx])
-            contribution_pct = float(abs_shap[idx] / abs_shap.sum() * 100) if abs_shap.sum() > 0 else 0.0
-
+        for idx in np.argsort(abs_shap)[::-1][:top_k]:
+            name = self.feature_names[idx] if idx < len(self.feature_names) else f"feature_{idx}"
+            val = float(class_shap[idx])
             top_features.append({
-                "feature": feature_name,
-                "shap_value": round(shap_val, 6),
-                "feature_value": round(feature_val, 4),
-                "contribution_pct": round(contribution_pct, 1),
-                "direction": "attack" if shap_val > 0 else "normal",
+                "feature": name,
+                "readable": describe_feature(name),
+                "shap_value": round(val, 6),
+                "feature_value": round(float(features[0, idx]), 4),
+                "contribution_pct": round(float(abs_shap[idx]) / total * 100, 1) if total > 0 else 0.0,
+                # Positive SHAP raises the probability of the predicted label.
+                "direction": "supports" if val > 0 else "opposes",
             })
 
-        # Build per-class probabilities with SHAP base values
         class_explanations = {}
-        for i, cls in enumerate(self.classes):
-            if isinstance(shap_values, list):
-                cls_shap = shap_values[i][0]
-            else:
-                cls_shap = shap_values[0]
-
+        for i, cls_code in enumerate(self.model.classes_):
+            cls = self.label_encoder.inverse_transform([cls_code])[0]
+            cs = _class_matrix(shap_values, i, n_classes)
             class_explanations[cls] = {
                 "probability": round(float(probabilities[i]), 4),
-                "top_3_features": [],
+                "top_3_features": [
+                    {"feature": self.feature_names[j], "shap_value": round(float(cs[j]), 6)}
+                    for j in np.argsort(np.abs(cs))[::-1][:3]
+                ],
             }
-            cls_top = np.argsort(np.abs(cls_shap))[::-1][:3]
-            for idx in cls_top:
-                fname = self.feature_names[idx] if idx < len(self.feature_names) else f"feature_{idx}"
-                class_explanations[cls]["top_3_features"].append({
-                    "feature": fname,
-                    "shap_value": round(float(cls_shap[idx]), 6),
-                })
 
+        ev = self.explainer.expected_value
+        base_value = float(np.asarray(ev).reshape(-1)[pred_idx]) if np.ndim(ev) else float(ev)
         return {
             "label": label,
             "confidence": round(confidence, 4),
             "explain_ms": round(explain_ms, 2),
             "top_features": top_features,
             "class_explanations": class_explanations,
-            "base_value": float(self.explainer.expected_value[prediction]) if isinstance(self.explainer.expected_value, (list, np.ndarray)) else float(self.explainer.expected_value),
+            "base_value": round(base_value, 6),
             "total_features": len(self.feature_names),
         }
 
@@ -137,7 +164,7 @@ def test_on_dataset():
         return
 
     test_df = pd.read_csv(test_path)
-    feature_cols = [c for c in test_df.columns if c not in ("label", "label_name")]
+    feature_cols = [c for c in test_df.columns if c not in ("label", "label_name", "file", "folder")]
 
     # Sample 5 from each class for demonstration
     print(f"[Test] Loaded {len(test_df)} test samples")
@@ -165,7 +192,7 @@ def test_on_dataset():
             for feat in result["top_features"]:
                 print(f"  {feat['feature']:<35} {feat['shap_value']:>10.4f} "
                       f"{feat['feature_value']:>10.2f} {feat['contribution_pct']:>6.1f}% "
-                      f"{'↑ATK' if feat['direction'] == 'attack' else '↓NRM':>6}")
+                      f"{'+' if feat['direction'] == 'supports' else '-':>6}")
 
     print(f"\n\n{'=' * 70}")
     print("SHAP analysis complete.")

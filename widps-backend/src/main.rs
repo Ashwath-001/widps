@@ -559,12 +559,7 @@ fn main() {
                             pred.threat_score,
                         );
                     }
-                    database.lock().unwrap().insert_ml_prediction(
-                        &pred.label,
-                        pred.confidence,
-                        pred.threat_score,
-                        pred.frame_count,
-                    );
+                    ml_bridge::persist_prediction(&database.lock().unwrap(), &pred, window_bssid.as_deref());
                     if let Ok(json) = serde_json::to_string(&pred) {
                         sse_broadcaster.lock().unwrap().push("ml_prediction", &json);
                     }

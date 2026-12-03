@@ -115,6 +115,11 @@ impl Database {
         ").expect("Failed to create audit tables");
         // Migration: add shap_explanations table if not already created above (handled by CREATE TABLE IF NOT...
 
+        // Link predictions and explanations to the device and to each other.
+        let _ = conn.execute("ALTER TABLE ml_predictions ADD COLUMN bssid TEXT", []);
+        for col in ["prediction_id INTEGER", "bssid TEXT", "base_value REAL", "explain_ms REAL", "model_dir TEXT"] {
+            let _ = conn.execute(&format!("ALTER TABLE shap_explanations ADD COLUMN {}", col), []);
+        }
         crate::api::auth::migrate(&conn);
 
         Self { conn }
@@ -269,20 +274,48 @@ impl Database {
         );
     }
 
-    pub fn insert_ml_prediction(&self, label: &str, confidence: f64, threat_score: u32, frame_count: u32) {
+    pub fn insert_ml_prediction(&self, label: &str, confidence: f64, threat_score: u32, frame_count: u32, bssid: Option<&str>) -> Option<i64> {
         let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        let _ = self.conn.execute(
-            "INSERT INTO ml_predictions (timestamp, label, confidence, threat_score, frame_count) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![ts, label, confidence, threat_score as i32, frame_count as i32],
-        );
+        self.conn.execute(
+            "INSERT INTO ml_predictions (timestamp, label, confidence, threat_score, frame_count, bssid) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![ts, label, confidence, threat_score as i32, frame_count as i32, bssid],
+        ).ok().map(|_| self.conn.last_insert_rowid())
     }
 
-    pub fn insert_shap_explanation(&self, label: &str, confidence: f64, top_features_json: &str, shap_values_json: &str) {
+    pub fn insert_shap_explanation(&self, e: &NewExplanation) -> Option<i64> {
         let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        let _ = self.conn.execute(
-            "INSERT INTO shap_explanations (timestamp, prediction_label, confidence, top_features, shap_values) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![ts, label, confidence, top_features_json, shap_values_json],
-        );
+        self.conn.execute(
+            "INSERT INTO shap_explanations (timestamp, prediction_label, confidence, top_features, shap_values, prediction_id, bssid, base_value, explain_ms, model_dir)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![ts, e.label, e.confidence, e.top_features_json, e.full_json, e.prediction_id, e.bssid, e.base_value, e.explain_ms, e.model_dir],
+        ).ok().map(|_| self.conn.last_insert_rowid())
+    }
+
+    /// Newest first; `before_id` pages backwards. top_features is returned as parsed JSON.
+    pub fn list_explanations(&self, before_id: Option<i64>, limit: u32) -> Vec<ExplanationV1> {
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT id, timestamp, prediction_label, confidence, top_features, prediction_id, bssid, base_value, explain_ms, model_dir
+             FROM shap_explanations WHERE ?1 IS NULL OR id < ?1 ORDER BY id DESC LIMIT ?2",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![before_id, limit], |r| {
+            let top: String = r.get(4)?;
+            Ok(ExplanationV1 {
+                id: r.get(0)?,
+                time: r.get(1)?,
+                label: r.get(2)?,
+                confidence: r.get(3)?,
+                top_features: serde_json::from_str(&top).unwrap_or_default(),
+                prediction_id: r.get(5)?,
+                bssid: r.get::<_, Option<String>>(6)?.filter(|s| !s.is_empty()),
+                base_value: r.get(7)?,
+                explain_ms: r.get(8)?,
+                model_dir: r.get(9)?,
+            })
+        })
+        .map(|it| it.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default()
     }
 
     pub fn insert_confirmed_sample(&self, label: &str, features_json: &str) {
@@ -436,7 +469,7 @@ impl Database {
 
     pub fn get_ml_predictions(&self, limit: u32) -> Vec<MlPredRow> {
         let mut stmt = self.conn.prepare(
-            "SELECT timestamp, label, confidence, threat_score, frame_count FROM ml_predictions ORDER BY id DESC LIMIT ?1"
+            "SELECT timestamp, label, confidence, threat_score, frame_count, id, bssid FROM ml_predictions ORDER BY id DESC LIMIT ?1"
         ).unwrap();
 
         stmt.query_map(params![limit], |row| {
@@ -446,6 +479,8 @@ impl Database {
                 confidence: row.get(2)?,
                 threat_score: row.get(3)?,
                 frame_count: row.get(4)?,
+                id: row.get(5)?,
+                bssid: row.get(6)?,
             })
         }).unwrap().filter_map(|r| r.ok()).collect()
     }
@@ -541,6 +576,35 @@ pub struct MlPredRow {
     pub confidence: f64,
     pub threat_score: i32,
     pub frame_count: i32,
+    pub id: i64,
+    pub bssid: Option<String>,
+}
+
+pub struct NewExplanation<'a> {
+    pub prediction_id: i64,
+    pub bssid: Option<&'a str>,
+    pub label: &'a str,
+    pub confidence: f64,
+    pub top_features_json: &'a str,
+    pub full_json: &'a str,
+    pub base_value: Option<f64>,
+    pub explain_ms: Option<f64>,
+    pub model_dir: Option<&'a str>,
+}
+
+/// SHAP explanation as returned by /api/v1/ai/explanations.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ExplanationV1 {
+    pub id: i64,
+    pub time: String,
+    pub label: String,
+    pub confidence: f64,
+    pub prediction_id: Option<i64>,
+    pub bssid: Option<String>,
+    pub base_value: Option<f64>,
+    pub explain_ms: Option<f64>,
+    pub model_dir: Option<String>,
+    pub top_features: serde_json::Value,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
