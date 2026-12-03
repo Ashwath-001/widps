@@ -62,3 +62,10 @@ widps-backend/data/honeypot_forensics/
 
 # Generated ML artifacts (re-create with ml/extract_mgmt_features.py and ml/train_mgmt_eval.py)
 ml/output_mgmt/
+
+# Documentation is kept locally, not in the repository
+*.md
+docs/
+
+# Generated model artifacts are kept locally
+ml/output/
