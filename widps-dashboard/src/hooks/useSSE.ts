@@ -1,23 +1,9 @@
-/**
- * WIDPS Real-Time SSE (Server-Sent Events) Hook
- * -----------------------------------------------
- * Replaces polling for alerts with a persistent event stream connection.
- * Falls back to polling if SSE is unavailable.
- *
- * Features:
- * - Auto-reconnect with exponential backoff
- * - Last-Event-ID tracking for zero message loss
- * - Desktop notification support for Critical alerts
- * - Audio alert on critical events
- * - Browser notification permission management
- */
+/** WIDPS Real-Time SSE (Server-Sent Events) Hook */
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { AlertItem, LiveFeedItem } from '../types';
 
-// ---------------------------------------------------------------------------
 // Types
-// ---------------------------------------------------------------------------
 interface SSEAlert {
   time: string;
   severity: string;
@@ -28,20 +14,12 @@ interface SSEAlert {
 
 type ConnectionStatus = 'connected' | 'connecting' | 'disconnected' | 'error';
 
-// ---------------------------------------------------------------------------
 // Backend URL resolution (same logic as existing hooks)
-// ---------------------------------------------------------------------------
 let resolvedBase: string | null = null;
 
 async function resolveBaseUrl(): Promise<string> {
   if (resolvedBase) return resolvedBase;
-
-  const host = typeof window !== 'undefined' && window.location?.hostname || 'localhost';
-  const candidates = Array.from(new Set([
-    `http://${host}:8787`,
-    'http://localhost:8787',
-    'http://127.0.0.1:8787',
-  ]));
+  const candidates: string[] = []; // same-origin only: the API has no CORS
 
   for (const base of candidates) {
     try {
@@ -54,12 +32,10 @@ async function resolveBaseUrl(): Promise<string> {
       continue;
     }
   }
-  return candidates[0];
+  return '';
 }
 
-// ---------------------------------------------------------------------------
 // Notification helpers
-// ---------------------------------------------------------------------------
 function requestNotificationPermission() {
   if ('Notification' in window && Notification.permission === 'default') {
     Notification.requestPermission();
@@ -87,9 +63,7 @@ function playCriticalSound() {
   } catch {}
 }
 
-// ---------------------------------------------------------------------------
 // Main SSE Hook
-// ---------------------------------------------------------------------------
 export function useSSEAlerts(): {
   alerts: AlertItem[];
   feed: LiveFeedItem[];
@@ -266,9 +240,7 @@ export function useSSEAlerts(): {
   return { alerts, feed, status, reconnect };
 }
 
-// ---------------------------------------------------------------------------
 // Hook for SSE connection status display
-// ---------------------------------------------------------------------------
 export function useSSEStatus() {
   const { status } = useSSEAlerts();
   return {
@@ -280,9 +252,7 @@ export function useSSEStatus() {
   };
 }
 
-// ---------------------------------------------------------------------------
 // Utility
-// ---------------------------------------------------------------------------
 const VALID_SEVERITIES: AlertItem['severity'][] = ['Low', 'Medium', 'High', 'Critical'];
 
 function normalizeSeverity(value: string): AlertItem['severity'] {

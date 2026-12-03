@@ -1,16 +1,7 @@
-"""
-WIDPS SHAP Explainability Module
----------------------------------
-Generates SHAP (SHapley Additive exPlanations) values for every ML prediction.
-Shows which features contributed most to the classification decision.
-
-Usage:
-  - Standalone: python ml/shap_explainer.py --test     (run on test set)
-  - Integrated: imported by inference.py for live explanations
-  - API mode:   python ml/shap_explainer.py --serve    (HTTP endpoint)
-"""
+"""WIDPS SHAP Explainability Module"""
 
 import json
+import os
 import sys
 import time
 import numpy as np
@@ -24,7 +15,7 @@ except ImportError:
     SHAP_AVAILABLE = False
     print("[WARN] shap not installed. Run: pip install shap", file=sys.stderr)
 
-OUTPUT_DIR = Path("ml/output")
+OUTPUT_DIR = Path(os.environ.get("WIDPS_MODEL_DIR", "ml/output"))
 MODEL_PATH = OUTPUT_DIR / "model_rf.joblib"
 TFIDF_PATH = OUTPUT_DIR / "tfidf_vectorizer.joblib"
 LABEL_ENCODER_PATH = OUTPUT_DIR / "label_encoder.joblib"
@@ -49,16 +40,7 @@ class ShapExplainer:
         sys.stderr.write(f"[SHAP] Ready. Features: {len(self.feature_names)}, Classes: {self.classes.tolist()}\n")
 
     def explain(self, features: np.ndarray, top_k: int = 10) -> dict:
-        """
-        Compute SHAP values for a single prediction.
-
-        Args:
-            features: shape (1, n_features) or (n_features,)
-            top_k: number of top contributing features to return
-
-        Returns:
-            dict with explanation details
-        """
+        """Compute SHAP values for a single prediction."""
         if features.ndim == 1:
             features = features.reshape(1, -1)
 
@@ -76,7 +58,6 @@ class ShapExplainer:
         explain_ms = (time.perf_counter() - t0) * 1000
 
         # shap_values is a list of arrays, one per class
-        # Get SHAP values for the predicted class
         if isinstance(shap_values, list):
             class_shap = shap_values[prediction][0]
         else:
@@ -152,7 +133,7 @@ def test_on_dataset():
     test_path = OUTPUT_DIR / "features_test.csv"
     if not test_path.exists():
         print(f"[ERROR] Test data not found: {test_path}")
-        print("        Run first: python ml/feature_extraction.py")
+        print("        Run first: python ml/legacy/feature_extraction.py")
         return
 
     test_df = pd.read_csv(test_path)
@@ -223,7 +204,7 @@ if __name__ == "__main__":
 
     if not MODEL_PATH.exists():
         print(f"[ERROR] Model not found at {MODEL_PATH}")
-        print("        Run first: python ml/train_model.py")
+        print("        Run first: python ml/legacy/train_model.py")
         sys.exit(1)
 
     if not SHAP_AVAILABLE:

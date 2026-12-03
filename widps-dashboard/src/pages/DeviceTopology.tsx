@@ -1,7 +1,7 @@
 import { useMemo, useState, useEffect } from 'react';
 import { X, Router, Smartphone, ShieldQuestion, Skull, Share2 } from 'lucide-react';
 import Card from '../components/common/Card';
-import { useScannedNetworks } from '../hooks/useMockLiveData';
+import { useScannedNetworks } from '../hooks/useLiveData';
 import type { NodeKind, TopologyNode, TopologyLink } from '../types';
 
 interface ClientData {
@@ -22,12 +22,7 @@ async function fetchClients(): Promise<ClientData[]> {
   try {
     const res = await fetch('/api/clients');
     if (res.ok) return res.json();
-  } catch { /* fallback */ }
-  const host = window.location.hostname || 'localhost';
-  try {
-    const res = await fetch(`http://${host}:8787/api/clients`);
-    if (res.ok) return res.json();
-  } catch {}
+  } catch { /* offline */ }
   return [];
 }
 

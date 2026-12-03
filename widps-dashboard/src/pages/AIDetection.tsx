@@ -41,8 +41,7 @@ async function fetchAi<T>(endpoint: string): Promise<T | null> {
   } catch {}
 
   // Fallback to direct backend URL (dev without proxy)
-  const host = typeof window !== 'undefined' && window.location.hostname || 'localhost';
-  const candidates = [`http://${host}:8787`];
+  const candidates: string[] = []; // same-origin only: the API has no CORS
   for (const base of candidates) {
     try {
       const res = await fetch(`${base}${endpoint}`);
@@ -209,7 +208,7 @@ export default function AIDetection() {
           </div>
           <div className="p-3 rounded bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
             <p className="font-semibold text-[var(--color-text)]">Performance</p>
-            <p className="text-[var(--color-text-muted)] mt-1">99.55% accuracy, 0.001ms inference (ONNX), 120 features (20 stats + 100 TF-IDF)</p>
+            <p className="text-[var(--color-text-muted)] mt-1">Unseen capture files: accuracy 0.94, macro F1 0.86 (management frames only). 120 features (20 stats + 100 TF-IDF)</p>
           </div>
         </div>
       </Card>

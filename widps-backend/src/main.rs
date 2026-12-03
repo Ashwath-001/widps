@@ -1,29 +1,18 @@
-mod alert;
-mod behavioral_profiler;
+#[macro_use]
+mod store;
+mod api;
+mod app;
 mod capture;
-mod channel_hopper;
-mod client_tracker;
-mod config;
-mod db;
-mod detectors;
-mod fingerprint;
-mod frame;
-mod honeypot;
-mod ie_parser;
-mod logger;
-mod ml_bridge;
-mod oui;
-mod packet_stats;
-mod radiotap;
-mod report_generator;
-mod sse;
-mod threat_intel;
-mod threat_scorer;
-mod whitelist;
-mod api_server;
-mod siem_forwarder;
+mod detect;
+mod ml;
 
-use api_server::{ScannedAp, SharedApStore};
+use api::{auth, legacy, siem_forwarder, sse, web};
+use app::{admin_cli, config, dotenv};
+use capture::{channel_hopper, frame, packet_stats, radiotap};
+use detect::{behavioral_profiler, client_tracker, detectors, fingerprint, honeypot, oui, passive_block, threat_intel, threat_scorer, whitelist};
+use ml::bridge as ml_bridge;
+use store::{alert, audit, db, logger, snapshot};
+use legacy::{ScannedAp, SharedApStore};
 use client_tracker::ClientTracker;
 use config::ConfigFlags;
 use db::Database;
@@ -42,7 +31,6 @@ use packet_stats::PacketCounters;
 use sse::SseBroadcaster;
 use threat_scorer::ThreatScorer;
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -50,7 +38,33 @@ use whitelist::Whitelist;
 
 const IFACE: &str = "wlan1mon";
 
+fn db_path() -> String {
+    std::env::var("WIDPS_DB").unwrap_or_else(|_| "data/widps.db".to_string())
+}
+
 fn main() {
+    // .env first (before any thread starts); variables from the shell or systemd take precedence.
+    let from_env_file = dotenv::load();
+    if !from_env_file.is_empty() {
+        eprintln!("[config] loaded {} setting(s) from .env: {}", from_env_file.len(), from_env_file.join(", "));
+    }
+
+    // Alert and audit records are HMAC-chained; refuse to start without a real key.
+    match audit::load_key_from_env() {
+        Ok(key) => {
+            audit::init(key);
+        }
+        Err(e) => {
+            eprintln!("[audit] FATAL: {}", e);
+            std::process::exit(2);
+        }
+    }
+
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("admin") {
+        std::process::exit(admin_cli::run(&args[2..], &db_path()));
+    }
+
     // Initialize structured logging system
     logger::init(logger::Level::Info);
     log_info!("main", "WIDPS starting up");
@@ -58,13 +72,18 @@ fn main() {
     let current_channel = Arc::new(AtomicU8::new(1));
     let ap_store: SharedApStore = Arc::new(Mutex::new(HashMap::new()));
     let client_tracker = Arc::new(Mutex::new(ClientTracker::new()));
+    snapshot::spawn(Arc::clone(&ap_store), "widps_networks.json", Duration::from_secs(10));
     let packets_per_second = Arc::new(AtomicU32::new(0));
 
     let counters = PacketCounters::new();
     let traffic_history = packet_stats::spawn_reporter(&counters, Arc::clone(&packets_per_second));
 
-    let database = Arc::new(Mutex::new(Database::open("data/widps.db")));
-    log_info!("main", "Database opened", "path" => "data/widps.db");
+    let db_path = db_path();
+    let database = Arc::new(Mutex::new(Database::open(&db_path)));
+    log_info!("main", "Database opened", "path" => db_path.as_str());
+    if auth::user_count(&database.lock().unwrap()) == 0 {
+        eprintln!("[auth] WARNING: no users exist; the API rejects every request. Create one with: widps admin create <name> --role admin");
+    }
 
     let whitelist = Arc::new(Mutex::new(Whitelist::load("config/whitelist.toml")));
     *whitelist::SHARED_WHITELIST.lock().unwrap() = Some(Arc::clone(&whitelist));
@@ -80,10 +99,10 @@ fn main() {
         Arc::clone(&config_flags.hopping_enabled),
     );
 
-    let mut ml = MlBridge::spawn("ml/.venv/bin/python", "ml/inference.py");
-    let ml_prediction = ml.as_ref()
-        .map(|m| Arc::clone(&m.latest_prediction))
-        .unwrap_or_else(|| Arc::new(Mutex::new(None)));
+    let runtime = Arc::new(legacy::RuntimeState::new(IFACE));
+    // Supervised: restarted with backoff if it exits or stalls; frames are dropped (counted) when it is slow.
+    let ml = MlBridge::start_python("ml/.venv/bin/python", "ml/inference.py", Arc::clone(&runtime));
+    let ml_prediction = Arc::clone(&ml.latest_prediction);
 
     let threat_scorer = Arc::new(Mutex::new(ThreatScorer::new()));
     let sse_broadcaster = Arc::new(Mutex::new(SseBroadcaster::new()));
@@ -171,23 +190,28 @@ fn main() {
         log_info!("main", "Background maintenance thread started");
     }
 
-    api_server::spawn(
-        8787,
-        Arc::clone(&ap_store),
-        Arc::clone(&current_channel),
-        Arc::clone(&client_tracker),
-        Arc::clone(&packets_per_second),
-        Arc::clone(&traffic_history),
-        Arc::clone(&ml_prediction),
-        Arc::clone(&threat_scorer),
-        Arc::clone(&sse_broadcaster),
-        Arc::clone(&config_flags),
-        Arc::clone(&database),
+    web::spawn(
+        std::env::var("WIDPS_BIND").unwrap_or_else(|_| "127.0.0.1:8787".to_string()),
+        legacy::ApiCtx {
+            runtime: Arc::clone(&runtime),
+            ap_store: Arc::clone(&ap_store),
+            current_channel: Arc::clone(&current_channel),
+            client_tracker: Arc::clone(&client_tracker),
+            packets_per_second: Arc::clone(&packets_per_second),
+            traffic_history: Arc::clone(&traffic_history),
+            ml_prediction: Arc::clone(&ml_prediction),
+            threat_scorer: Arc::clone(&threat_scorer),
+            sse_broadcaster: Arc::clone(&sse_broadcaster),
+            config_flags: Arc::clone(&config_flags),
+            database: Arc::clone(&database),
+        },
+        auth::AuthConfig::from_env(),
     );
 
     let cap_opt = capture::open_monitor(IFACE);
 
-    if let Some(mut cap) = cap_opt {
+    runtime.set_capture_mode(if cap_opt.is_some() { legacy::CaptureMode::Live } else { legacy::CaptureMode::Simulated });
+    if let Some(cap) = cap_opt {
         let mut seen_aps: HashSet<String> = HashSet::new();
         let mut rogue_detector = RogueApDetector::new();
         let mut deauth_detector = DeauthFloodDetector::new();
@@ -197,16 +221,21 @@ fn main() {
         let mut beacon_flood_detector = BeaconFloodDetector::new();
         let mut auth_flood_detector = AuthFloodDetector::new();
         let mut fingerprint_store = FingerprintStore::new();
+        let mut ml_gate = ml_bridge::PredictionGate::new();
+        let mut blacklist_watch = passive_block::BlacklistWatch::new(passive_block::REALERT_INTERVAL);
+        let mut ml_attribution = ml_bridge::WindowAttribution::new();
+        let mut ml_frame_timer = ml_bridge::InterFrameTimer::new();
 
         println!("WIDPS Hardware Scanner Started on {} (monitor mode active)", IFACE);
 
-        loop {
-            let packet = match cap.next_packet() {
-                Ok(p) => p,
-                Err(_) => continue,
-            };
-            let data = packet.data;
-            let channel = current_channel.load(Ordering::Acquire);
+        let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<capture::CapturedFrame>(capture::FRAME_QUEUE_CAPACITY);
+        let (cap_channel, cap_runtime, proc_runtime) = (Arc::clone(&current_channel), Arc::clone(&runtime), Arc::clone(&runtime));
+        // Detection runs on its own thread so a slow detector, lock or disk write never stalls libpcap.
+        let processor = std::thread::Builder::new().name("widps-processor".into()).spawn(move || {
+        for captured in frame_rx {
+            proc_runtime.note_processed();
+            let data: &[u8] = &captured.data;
+            let channel = captured.channel;
 
             let rt = match radiotap::parse(data) {
                 Some(r) => r,
@@ -218,7 +247,10 @@ fn main() {
                 None => continue,
             };
 
-            if let Some(ref mut bridge) = ml {
+            let frame_ts = captured.ts;
+
+            {
+                let bridge = &ml;
                 let ml_frame = FrameForMl {
                     fc_type: match parsed.frame_type {
                         FrameType::Beacon | FrameType::ProbeRequest | FrameType::ProbeResponse
@@ -239,16 +271,25 @@ fn main() {
                     src: parsed.src.clone(),
                     rssi: parsed.rssi.unwrap_or(-90),
                     frame_length: data.len() as u16,
-                    duration: 0,
-                    protected: if parsed.retry { 0 } else { 0 },
+                    duration: parsed.duration,
+                    protected: if parsed.protected { 1 } else { 0 },
                     retry: if parsed.retry { 1 } else { 0 },
-                    reason_code: 0,
+                    reason_code: parsed.reason_code,
                     seq_num: parsed.seq_num.unwrap_or(0),
-                    inter_frame_time: 0.001,
-                    timestamp: chrono::Local::now().timestamp_millis() as f64 / 1000.0,
+                    inter_frame_time: ml_frame_timer.next(frame_ts),
+                    timestamp: frame_ts,
                 };
                 bridge.send_frame(&ml_frame);
             }
+
+            // Remember which BSSID produced the attack-type frames in this ML window.
+            ml_attribution.record(
+                &parsed.bssid,
+                matches!(
+                    parsed.frame_type,
+                    FrameType::Deauth | FrameType::Disassoc | FrameType::Auth | FrameType::AssocRequest
+                ),
+            );
 
             match parsed.frame_type {
                 FrameType::Beacon => {
@@ -287,13 +328,6 @@ fn main() {
                         entry.push_rssi(rssi_val);
                     }
 
-                    // RC-2 FIX: Serialize outside the lock to avoid blocking capture
-                    {
-                        let list: Vec<ScannedAp> = ap_store.lock().unwrap().values().cloned().collect();
-                        if let Ok(json_str) = serde_json::to_string(&list) {
-                            let _ = fs::write("widps_networks.json", json_str);
-                        }
-                    }
 
                     let key = format!("{}|{}", ssid, parsed.bssid);
                     if seen_aps.insert(key) {
@@ -382,13 +416,6 @@ fn main() {
                         entry.push_rssi(rssi_val);
                     }
 
-                    // RC-2 FIX: Serialize outside the lock
-                    {
-                        let list: Vec<ScannedAp> = ap_store.lock().unwrap().values().cloned().collect();
-                        if let Ok(json_str) = serde_json::to_string(&list) {
-                            let _ = fs::write("widps_networks.json", json_str);
-                        }
-                    }
 
                     karma_detector.process_probe_response(&ssid, &parsed.bssid, &parsed.dst);
                     // Karma probe responses add suspicion to the AP
@@ -396,7 +423,9 @@ fn main() {
                         &parsed.bssid, Some(&ssid), "karma_detector", 3.0,
                         "Probe response observed (monitoring for karma behavior)",
                     );
-                    client_tracker.lock().unwrap().record_association_hint(&parsed.dst, &parsed.bssid);
+                    if config_flags.client_tracking_enabled.load(Ordering::Relaxed) {
+                        client_tracker.lock().unwrap().record_association_hint(&parsed.dst, &parsed.bssid);
+                    }
                     if let Some(seq) = parsed.seq_num {
                         sequence_detector.process(&parsed.bssid, seq, FrameType::ProbeResponse, "ProbeResponse", Some(&ssid), parsed.retry, parsed.is_qos, parsed.rssi);
                     }
@@ -409,7 +438,9 @@ fn main() {
                         sequence_detector.process(&parsed.src, seq, FrameType::ProbeRequest, "ProbeRequest", parsed.ssid.as_deref(), parsed.retry, parsed.is_qos, parsed.rssi);
                     }
                     if let Some(ssid) = &parsed.ssid {
+                        if config_flags.client_tracking_enabled.load(Ordering::Relaxed) {
                         client_tracker.lock().unwrap().record_probe(&parsed.src, ssid);
+                    }
                     }
                     // Behavioral profiler: observe this device's probe behavior
                     {
@@ -439,7 +470,9 @@ fn main() {
                     if let Some(seq) = parsed.seq_num {
                         sequence_detector.process(&parsed.bssid, seq, FrameType::Deauth, "Deauth/Disassoc", None, parsed.retry, parsed.is_qos, parsed.rssi);
                     }
-                    client_tracker.lock().unwrap().record_deauth_victim(&parsed.dst);
+                    if config_flags.client_tracking_enabled.load(Ordering::Relaxed) {
+                        client_tracker.lock().unwrap().record_deauth_victim(&parsed.dst);
+                    }
 
                     let now_str = chrono::Local::now().format("%H:%M:%S").to_string();
                     let vendor = oui_db.lookup(&parsed.bssid);
@@ -475,13 +508,6 @@ fn main() {
                         }
                     }
 
-                    // RC-2 FIX: Serialize outside the lock
-                    {
-                        let list: Vec<ScannedAp> = ap_store.lock().unwrap().values().cloned().collect();
-                        if let Ok(json_str) = serde_json::to_string(&list) {
-                            let _ = fs::write("widps_networks.json", json_str);
-                        }
-                    }
                 }
                 FrameType::Auth | FrameType::AssocRequest => {
                     counters.auth.fetch_add(1, Ordering::Relaxed);
@@ -500,20 +526,39 @@ fn main() {
                 }
             }
 
-            // RC-6 FIX: After processing each frame, flush any pending karma probes
-            // whose SSIDs may have been registered by beacons in prior iterations.
+            // RC-6 FIX: After processing each frame, flush any pending karma probes whose SSIDs may have been...
             karma_detector.flush_pending();
 
+            // Passive blocking: alert (rate-limited) when a blacklisted transmitter or BSSID is active.
+            if config_flags.passive_blocking_enabled.load(Ordering::Relaxed) {
+                let mut hits: Vec<String> = {
+                    let ti = threat_intel.lock().unwrap_or_else(|e| e.into_inner());
+                    [&parsed.src, &parsed.bssid].iter().filter(|m| ti.is_blacklisted(m)).map(|m| m.to_string()).collect()
+                };
+                hits.dedup();
+                for mac in hits {
+                    if blacklist_watch.should_alert(&mac, std::time::Instant::now()) {
+                        alert::fire_from("passive_blocking", Some(&mac), alert::Severity::Critical, "Blacklisted Device Active",
+                            &format!("Blacklisted MAC {} transmitted a {:?} frame on channel {} (BSSID {}, RSSI {}). \
+                                The sensor is passive and sends nothing; contain the device manually.",
+                                mac, parsed.frame_type, channel, parsed.bssid,
+                                parsed.rssi.map(|r| format!("{} dBm", r)).unwrap_or_else(|| "?".into())));
+                    }
+                }
+            }
+
             // Feed ML predictions to the threat scorer when available
-            if let Some(pred) = ml_prediction.lock().unwrap().clone() {
+            if let Some(pred) = ml_gate.take_new(&ml_prediction) {
+                let window_bssid = ml_attribution.take_dominant();
                 if pred.label != "Normal" && pred.confidence > 0.5 {
-                    let bssid_guess = parsed.bssid.clone();
-                    threat_scorer.lock().unwrap().add_ml_evidence(
-                        &bssid_guess,
-                        &pred.label,
-                        pred.confidence,
-                        pred.threat_score,
-                    );
+                    if let Some(bssid) = window_bssid.as_deref() {
+                        threat_scorer.lock().unwrap().add_ml_evidence(
+                            bssid,
+                            &pred.label,
+                            pred.confidence,
+                            pred.threat_score,
+                        );
+                    }
                     database.lock().unwrap().insert_ml_prediction(
                         &pred.label,
                         pred.confidence,
@@ -526,6 +571,9 @@ fn main() {
                 }
             }
         }
+        }).expect("failed to start the frame processor");
+        capture::run(IFACE, cap, frame_tx, cap_channel, cap_runtime);
+        let _ = processor.join();
     } else {
         println!("[WIDPS] Interface {} not available on host. Starting simulated wireless network scanner...", IFACE);
 
@@ -558,10 +606,6 @@ fn main() {
                     rssi_history: vec![rssi],
                 });
             }
-            let list: Vec<ScannedAp> = store.values().cloned().collect();
-            if let Ok(json_str) = serde_json::to_string(&list) {
-                let _ = fs::write("widps_networks.json", json_str);
-            }
         }
 
         let mut loop_counter = 0;
@@ -580,40 +624,36 @@ fn main() {
                     let new_rssi = (ap.rssi as i16 + jitter as i16).clamp(-95, -20) as i8;
                     ap.push_rssi(new_rssi);
                 }
-                let list: Vec<ScannedAp> = store.values().cloned().collect();
-                if let Ok(json_str) = serde_json::to_string(&list) {
-                    let _ = fs::write("widps_networks.json", json_str);
-                }
             }
 
             loop_counter += 1;
             if loop_counter % 5 == 0 {
                 match loop_counter % 25 {
-                    5 => alert::fire(
+                    5 => alert::fire_from("simulator", None, 
                         alert::Severity::Critical,
                         "Deauthentication Flood Detected (Simulated)",
                         "45 deauth/disassoc frames from BSSID AA:BB:CC:DD:EE:FF within 5s (target client: 00:11:22:33:44:55)",
                     ),
-                    10 => alert::fire(
+                    10 => alert::fire_from("simulator", None, 
                         alert::Severity::High,
                         "Possible Rogue AP / Evil Twin (Simulated)",
                         "SSID: CollegeWiFi | BSSID: AA:BB:CC:DD:EE:FF | CH: 6 | RSSI: -42 | Vendor: Cisco Systems
 SSID: CollegeWiFi | BSSID: 99:88:77:66:55:44 | CH: 6 | RSSI: -45 | Vendor: Unknown
 >> Security differs between BSSIDs - strong Evil Twin indicator.",
                     ),
-                    15 => alert::fire(
+                    15 => alert::fire_from("simulator", None, 
                         alert::Severity::High,
                         "MAC Spoofing / Sequence Anomaly Detected (Simulated)",
                         "Device MAC AA:BB:CC:DD:EE:FF (SSID: 'CollegeWiFi') exhibits severe sequence number anomalies.
 Reason: Sequence number went backwards from 1205 to 452 (diff: -753) in 0.8s
 Total anomalies tracked for this device: 4",
                     ),
-                    20 => alert::fire(
+                    20 => alert::fire_from("simulator", None, 
                         alert::Severity::Medium,
                         "Probe Request Flood / Reconnaissance (Simulated)",
                         "Device MAC 00:11:22:33:44:55 sent 42 Probe Requests within 5s (latest requested SSID: 'CollegeWiFi'). Possible network reconnaissance.",
                     ),
-                    0 => alert::fire(
+                    0 => alert::fire_from("simulator", None, 
                         alert::Severity::Medium,
                         "Possible Karma Attack (Simulated)",
                         "BSSID AA:BB:CC:DD:EE:FF answered client 00:11:22:33:44:55's probe for SSID 'MyHomeWiFi', which has no known legitimate beacon",

@@ -22,8 +22,7 @@ async function fetchAudit(): Promise<AuditResult | null> {
     const res = await fetch('/api/audit/integrity');
     if (res.ok) return res.json();
   } catch { /* fallback */ }
-  const host = typeof window !== 'undefined' && window.location.hostname || 'localhost';
-  const candidates = [`http://${host}:8787`, 'http://localhost:8787'];
+  const candidates: string[] = []; // same-origin only: the API has no CORS
   for (const base of candidates) {
     try {
       const res = await fetch(`${base}/api/audit/integrity`);
@@ -38,8 +37,7 @@ async function fetchSiem(): Promise<SiemStatus | null> {
     const res = await fetch('/api/siem/status');
     if (res.ok) return res.json();
   } catch { /* fallback */ }
-  const host = typeof window !== 'undefined' && window.location.hostname || 'localhost';
-  const candidates = [`http://${host}:8787`, 'http://localhost:8787'];
+  const candidates: string[] = []; // same-origin only: the API has no CORS
   for (const base of candidates) {
     try {
       const res = await fetch(`${base}/api/siem/status`);
@@ -160,7 +158,7 @@ export default function SecurityAudit() {
           <div className="p-3 rounded-lg bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
             <p className="font-semibold text-[var(--color-accent-warning)]">3. Verify on Audit</p>
             <p className="text-[var(--color-text-muted)] mt-1">
-              Recomputes HMAC for each stored alert and compares. If the alert text was modified, the signature won't match → tampered.
+              Recomputes each record's HMAC and checks that it links to the previous record. Edited, reordered or removed records break the chain.
             </p>
           </div>
         </div>

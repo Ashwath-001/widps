@@ -2,8 +2,9 @@ import { useState, useEffect } from 'react';
 import { Wifi, Activity, Cpu, ShieldCheck, Radio, Search, Thermometer, AlertTriangle, Zap } from 'lucide-react';
 import StatCard from '../components/common/StatCard';
 import Card from '../components/common/Card';
-import { useSystemStatus, useScannedNetworks, useLiveAlerts } from '../hooks/useMockLiveData';
+import { useSystemStatus, useScannedNetworks, useLiveAlerts } from '../hooks/useLiveData';
 import { useToastContext } from '../hooks/ToastContext';
+import { downloadCsv } from '../lib/csv';
 
 export default function Overview() {
   const status = useSystemStatus();
@@ -154,37 +155,37 @@ export default function Overview() {
             }} />
             <QuickAction label="Export Alerts as CSV" onClick={() => {
               if (alerts.length === 0) { toast.show('No alerts to export', 'warning'); return; }
-              const csv = ['Time,Severity,Title'].concat(alerts.map(a => `${a.time},${a.severity},"${a.title}"`)).join('\n');
-              const blob = new Blob([csv], { type: 'text/csv' });
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement('a'); a.href = url; a.download = `widps_alerts_${new Date().toISOString().slice(0,10)}.csv`; a.click();
-              URL.revokeObjectURL(url);
+              downloadCsv(`widps_alerts_${new Date().toISOString().slice(0, 10)}.csv`, ['Time', 'Severity', 'Title'],
+                alerts.map((a) => [a.time, a.severity, a.title]));
               toast.show(`Exported ${alerts.length} alerts`, 'success');
             }} />
             <QuickAction label="Verify Alert Integrity" onClick={() => {
               fetch('/api/audit/integrity')
                 .then(r => r.json())
                 .then(d => {
-                  if (d.tampered === 0) {
+                  if (d.integrity_status === 'CLEAN') {
                     toast.show(`Integrity OK - ${d.valid} alerts verified, none tampered`, 'success');
                   } else {
-                    toast.show(`WARNING: ${d.tampered} tampered alerts detected!`, 'error');
+                    const at = d.alert_chain?.first_broken_id ?? d.audit_chain?.first_broken_id;
+                    toast.show(`WARNING: integrity check failed${at ? ` (first broken record #${at})` : ''}`, 'error');
                   }
                 })
                 .catch(() => toast.show('Backend unreachable - cannot verify', 'error'));
             }} />
-            <QuickAction label="Clear All Alerts" onClick={() => {
-              fetch('/api/alerts', {
+            <QuickAction label="Archive All Alerts" onClick={() => {
+              if (!window.confirm('Archive all alerts? They are exported to data/archive and hidden from the live view.')) return;
+              fetch('/api/v1/alerts/archive', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'clear' }),
+                body: JSON.stringify({ confirm: 'CLEAR' }),
               })
-                .then(r => r.json())
-                .then(() => {
-                  toast.show('All alerts cleared', 'success');
-                  setTimeout(() => window.location.reload(), 500);
+                .then(async r => ({ ok: r.ok, body: await r.json() }))
+                .then(({ ok, body }) => {
+                  if (!ok) { toast.show(`Archive failed: ${body?.error?.message || 'unknown error'}`, 'error'); return; }
+                  toast.show(`${body.archived} alerts archived to ${body.archive_file}`, 'success');
+                  setTimeout(() => window.location.reload(), 800);
                 })
-                .catch(() => toast.show('Failed to clear alerts', 'error'));
+                .catch(() => toast.show('Failed to archive alerts', 'error'));
             }} />
           </div>
         </Card>

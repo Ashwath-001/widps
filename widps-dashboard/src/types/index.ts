@@ -1,9 +1,4 @@
-// ---------------------------------------------------------------------------
 // Core domain types for the WIDPS dashboard.
-// These mirror what the Rust backend will eventually emit over Tauri events
-// / a WebSocket bridge. Keep this file in sync with the Rust-side structs
-// (serde-derived) so the payloads deserialize into these shapes untouched.
-// ---------------------------------------------------------------------------
 
 export type ThreatLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
 
@@ -24,7 +19,11 @@ export interface SystemStatus {
   cpuUsagePct: number;
   memoryUsagePct: number;
   piTemperatureC: number;
-  detectionEngineStatus: 'Running' | 'Paused' | 'Error';
+  detectionEngineStatus: string;
+  /** 'live' | 'simulated' | 'starting'; undefined until the sensor has answered. */
+  captureMode?: string;
+  /** Frames since start: dropped > 0 means the processor or ML process could not keep up. */
+  pipeline?: { captured: number; enqueued: number; dropped: number; processed: number; queueDepth: number; mlDropped: number; mlRestarts: number };
 }
 
 export interface AccessPoint {
@@ -101,11 +100,17 @@ export interface LogEntry {
 
 export interface AlertItem {
   id: string;
+  /** Database id from /api/v1 (absent for alerts that only arrived over SSE without one). */
+  alertId?: number;
   severity: Severity;
   title: string;
   detail: string;
   time: string;
   read: boolean;
+  detector?: string;
+  bssid?: string | null;
+  acknowledged?: boolean;
+  verdict?: 'true_positive' | 'false_positive' | 'benign' | null;
 }
 
 export interface LiveFeedItem {
