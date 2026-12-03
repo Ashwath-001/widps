@@ -1,7 +1,7 @@
 // HTTP layer (axum): login, sessions, CSRF and roles; typed /api/v1 routes plus the legacy /api handlers.
-use crate::api_server::{self, ApiCtx};
-use crate::auth::{self, AuthConfig, LoginError, Role, Session, SessionCheck, COOKIE_NAME};
-use crate::db::{AckResult, AlertQuery};
+use crate::api::legacy::{self, ApiCtx};
+use crate::api::auth::{self, AuthConfig, LoginError, Role, Session, SessionCheck, COOKIE_NAME};
+use crate::store::db::{AckResult, AlertQuery};
 use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{header, request::Parts, HeaderMap, HeaderValue, Method, StatusCode};
@@ -254,7 +254,7 @@ async fn authenticate(st: &AppState, h: &HeaderMap, ip: &str) -> Result<Session,
             let detail = format!("{} (policy: {})", reason, policy);
             let _ = blocking(move || {
                 db.lock().unwrap_or_else(|e| e.into_inner()).record_audit(&actor, "session_anomaly", &user, &detail);
-                crate::alert::fire_from("auth", None, crate::alert::Severity::Medium, "Session Anomaly",
+                crate::store::alert::fire_from("auth", None, crate::store::alert::Severity::Medium, "Session Anomaly",
                     &format!("Session of '{}' used from a different client: {}. Policy: {}.", user, reason, policy));
             })
             .await;
@@ -271,7 +271,7 @@ fn check_write(h: &HeaderMap, method: &Method, session: &Session, cfg: &AuthConf
     if !origin_ok(h, cfg) {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "origin_not_allowed", "origin not allowed"));
     }
-    if !crate::audit::digest_eq(header_str(h, CSRF_HEADER), &session.csrf_token) {
+    if !crate::store::audit::digest_eq(header_str(h, CSRF_HEADER), &session.csrf_token) {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "csrf", "missing or invalid CSRF token"));
     }
     if session.role != Role::Admin {
@@ -387,7 +387,7 @@ async fn logout(State(st): State<AppState>, req: Request) -> Response {
         Ok(s) => s,
         Err(e) => return c.err(e),
     };
-    if !origin_ok(&h, &st.auth) || !crate::audit::digest_eq(header_str(&h, CSRF_HEADER), &session.csrf_token) {
+    if !origin_ok(&h, &st.auth) || !crate::store::audit::digest_eq(header_str(&h, CSRF_HEADER), &session.csrf_token) {
         return c.err(ApiError::new(StatusCode::FORBIDDEN, "csrf", "missing or invalid CSRF token"));
     }
     let raw = session_cookie(&h).unwrap_or_default();
@@ -491,7 +491,7 @@ fn parse_body(c: &Ctx, body: &Bytes) -> Result<serde_json::Value, Response> {
     serde_json::from_slice(body).map_err(|_| c.err(ApiError::bad_request("invalid_json", "body is not valid JSON")))
 }
 
-async fn db_call<T: Send + 'static>(st: &AppState, f: impl FnOnce(&crate::db::Database) -> T + Send + 'static) -> Result<T, ApiError> {
+async fn db_call<T: Send + 'static>(st: &AppState, f: impl FnOnce(&crate::store::db::Database) -> T + Send + 'static) -> Result<T, ApiError> {
     let db = st.ctx.database.clone();
     blocking(move || f(&db.lock().unwrap_or_else(|e| e.into_inner()))).await
 }
@@ -593,7 +593,7 @@ async fn v1_archive(State(st): State<AppState>, req: Request) -> Response {
         return a.ctx.err(ApiError::bad_request("confirmation_required", r#"send {"confirm":"CLEAR"} to archive all alerts"#));
     }
     let (db, actor) = (st.ctx.database.clone(), a.actor.clone());
-    match blocking(move || api_server::archive_alerts(&db, &actor)).await {
+    match blocking(move || legacy::archive_alerts(&db, &actor)).await {
         Ok(Ok((n, file))) => json_ok(StatusCode::OK, serde_json::json!({ "status": "archived", "archived": n, "archive_file": file }).to_string()),
         Ok(Err(e)) => {
             eprintln!("[api] archive failed: {}", e);
@@ -732,7 +732,7 @@ async fn legacy(State(st): State<AppState>, req: Request) -> Response {
     }
     let body = String::from_utf8_lossy(&a.body).to_string();
     let (ctx, actor) = (st.ctx.clone(), a.actor.clone());
-    match blocking(move || api_server::handle(&ctx, &method, &url, &body, &actor)).await {
+    match blocking(move || legacy::handle(&ctx, &method, &url, &body, &actor)).await {
         Ok(r) if r.status == 404 && a.ctx.v1 => a.ctx.err(ApiError::not_found("not found")),
         Ok(r) => (
             StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
@@ -747,8 +747,8 @@ async fn legacy(State(st): State<AppState>, req: Request) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api_server::ApiCtx;
-    use crate::db::Database;
+    use crate::api::legacy::ApiCtx;
+    use crate::store::db::Database;
     use axum::http::Request as HttpRequest;
     use http_body_util::BodyExt;
     use std::collections::HashMap;
@@ -762,23 +762,23 @@ mod tests {
     const UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
 
     fn state_with(cfg: AuthConfig) -> AppState {
-        crate::audit::init_for_tests();
+        crate::store::audit::init_for_tests();
         let dir = std::env::temp_dir().join(format!("widps-web-{}-{}", std::process::id(), auth_rand()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = Database::open(&dir.join("w.db").display().to_string());
         auth::create_user(&db, "admin", PW, Role::Admin, 0).unwrap();
         auth::create_user(&db, "viewer", PW, Role::Viewer, 0).unwrap();
         let ctx = ApiCtx {
-            runtime: Arc::new(crate::api_server::RuntimeState::new("wlan1mon")),
+            runtime: Arc::new(crate::api::legacy::RuntimeState::new("wlan1mon")),
             ap_store: Arc::new(Mutex::new(HashMap::new())),
             current_channel: Arc::new(AtomicU8::new(1)),
-            client_tracker: Arc::new(Mutex::new(crate::client_tracker::ClientTracker::new())),
+            client_tracker: Arc::new(Mutex::new(crate::detect::client_tracker::ClientTracker::new())),
             packets_per_second: Arc::new(AtomicU32::new(0)),
             traffic_history: Arc::new(Mutex::new(Default::default())),
             ml_prediction: Arc::new(Mutex::new(None)),
-            threat_scorer: Arc::new(Mutex::new(crate::threat_scorer::ThreatScorer::new())),
-            sse_broadcaster: Arc::new(Mutex::new(crate::sse::SseBroadcaster::new())),
-            config_flags: Arc::new(crate::config::ConfigFlags::new()),
+            threat_scorer: Arc::new(Mutex::new(crate::detect::threat_scorer::ThreatScorer::new())),
+            sse_broadcaster: Arc::new(Mutex::new(crate::api::sse::SseBroadcaster::new())),
+            config_flags: Arc::new(crate::app::config::ConfigFlags::new()),
             database: Arc::new(Mutex::new(db)),
         };
         AppState { ctx, auth: Arc::new(cfg) }
@@ -1255,11 +1255,11 @@ mod tests {
         let (_, v) = json_of(&st, authed("GET", "/api/status", &l).body(Body::empty()).unwrap()).await;
         assert_eq!((v["monitoringActive"].as_bool(), v["captureMode"].as_str(), v["aiModelStatus"].as_str()),
             (Some(false), Some("starting"), Some("Not running")), "{}", v);
-        st.ctx.runtime.set_capture_mode(crate::api_server::CaptureMode::Simulated);
+        st.ctx.runtime.set_capture_mode(crate::api::legacy::CaptureMode::Simulated);
         let (_, v) = json_of(&st, authed("GET", "/api/status", &l).body(Body::empty()).unwrap()).await;
         assert_eq!(v["monitoringActive"], false);
         assert!(v["detectionEngineStatus"].as_str().unwrap().starts_with("Simulated"));
-        st.ctx.runtime.set_capture_mode(crate::api_server::CaptureMode::Live);
+        st.ctx.runtime.set_capture_mode(crate::api::legacy::CaptureMode::Live);
         st.ctx.runtime.set_ml_running(true);
         let (_, v) = json_of(&st, authed("GET", "/api/status", &l).body(Body::empty()).unwrap()).await;
         assert_eq!((v["monitoringActive"].as_bool(), v["aiModelStatus"].as_str()), (Some(true), Some("Running (Random Forest)")));

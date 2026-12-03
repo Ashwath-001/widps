@@ -1,5 +1,5 @@
 // Periodic, atomic snapshot of the AP table (was rewritten on every beacon from the capture loop).
-use crate::api_server::{ScannedAp, SharedApStore};
+use crate::api::legacy::{ScannedAp, SharedApStore};
 use std::path::Path;
 use std::time::Duration;
 

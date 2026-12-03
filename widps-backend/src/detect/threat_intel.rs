@@ -1,7 +1,6 @@
 //! Layer 1: IoC Database (indicators of compromise)
 
-use crate::alert::{self, Severity};
-use crate::oui::OuiDb;
+use crate::detect::oui::OuiDb;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

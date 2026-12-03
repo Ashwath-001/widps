@@ -1,5 +1,5 @@
 // Users, sessions and login throttling stored in SQLite; all times are unix seconds passed in by the caller.
-use crate::db::Database;
+use crate::store::db::Database;
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -474,7 +474,7 @@ mod tests {
     use super::*;
 
     pub fn test_db() -> Database {
-        crate::audit::init_for_tests();
+        crate::store::audit::init_for_tests();
         let dir = std::env::temp_dir().join(format!("widps-auth-{}-{}", std::process::id(), random_hex(6)));
         std::fs::create_dir_all(&dir).unwrap();
         Database::open(&dir.join("a.db").display().to_string())

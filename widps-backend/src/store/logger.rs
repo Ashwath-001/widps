@@ -195,49 +195,49 @@ pub fn log_timed(level: Level, service: &str, message: &str, started: Instant, f
 #[macro_export]
 macro_rules! log_info {
     ($service:expr, $msg:expr) => {
-        $crate::logger::log($crate::logger::Level::Info, $service, $msg, &[])
+        $crate::store::logger::log($crate::store::logger::Level::Info, $service, $msg, &[])
     };
     ($service:expr, $msg:expr, $($key:expr => $val:expr),+ $(,)?) => {
-        $crate::logger::log($crate::logger::Level::Info, $service, $msg, &[$(($key, serde_json::json!($val))),+])
+        $crate::store::logger::log($crate::store::logger::Level::Info, $service, $msg, &[$(($key, serde_json::json!($val))),+])
     };
 }
 
 #[macro_export]
 macro_rules! log_warn {
     ($service:expr, $msg:expr) => {
-        $crate::logger::log($crate::logger::Level::Warn, $service, $msg, &[])
+        $crate::store::logger::log($crate::store::logger::Level::Warn, $service, $msg, &[])
     };
     ($service:expr, $msg:expr, $($key:expr => $val:expr),+ $(,)?) => {
-        $crate::logger::log($crate::logger::Level::Warn, $service, $msg, &[$(($key, serde_json::json!($val))),+])
+        $crate::store::logger::log($crate::store::logger::Level::Warn, $service, $msg, &[$(($key, serde_json::json!($val))),+])
     };
 }
 
 #[macro_export]
 macro_rules! log_error {
     ($service:expr, $msg:expr) => {
-        $crate::logger::log($crate::logger::Level::Error, $service, $msg, &[])
+        $crate::store::logger::log($crate::store::logger::Level::Error, $service, $msg, &[])
     };
     ($service:expr, $msg:expr, $($key:expr => $val:expr),+ $(,)?) => {
-        $crate::logger::log($crate::logger::Level::Error, $service, $msg, &[$(($key, serde_json::json!($val))),+])
+        $crate::store::logger::log($crate::store::logger::Level::Error, $service, $msg, &[$(($key, serde_json::json!($val))),+])
     };
 }
 
 #[macro_export]
 macro_rules! log_debug {
     ($service:expr, $msg:expr) => {
-        $crate::logger::log($crate::logger::Level::Debug, $service, $msg, &[])
+        $crate::store::logger::log($crate::store::logger::Level::Debug, $service, $msg, &[])
     };
     ($service:expr, $msg:expr, $($key:expr => $val:expr),+ $(,)?) => {
-        $crate::logger::log($crate::logger::Level::Debug, $service, $msg, &[$(($key, serde_json::json!($val))),+])
+        $crate::store::logger::log($crate::store::logger::Level::Debug, $service, $msg, &[$(($key, serde_json::json!($val))),+])
     };
 }
 
 #[macro_export]
 macro_rules! log_trace {
     ($service:expr, $msg:expr) => {
-        $crate::logger::log($crate::logger::Level::Trace, $service, $msg, &[])
+        $crate::store::logger::log($crate::store::logger::Level::Trace, $service, $msg, &[])
     };
     ($service:expr, $msg:expr, $($key:expr => $val:expr),+ $(,)?) => {
-        $crate::logger::log($crate::logger::Level::Trace, $service, $msg, &[$(($key, serde_json::json!($val))),+])
+        $crate::store::logger::log($crate::store::logger::Level::Trace, $service, $msg, &[$(($key, serde_json::json!($val))),+])
     };
 }

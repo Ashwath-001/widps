@@ -1,6 +1,6 @@
-use crate::alert::{self, Severity};
-use crate::oui::OuiDb;
-use crate::whitelist::Whitelist;
+use crate::store::alert::{self, Severity};
+use crate::detect::oui::OuiDb;
+use crate::detect::whitelist::Whitelist;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]

@@ -1,5 +1,5 @@
-use crate::alert::{self, Severity};
-use crate::frame::FrameType;
+use crate::store::alert::{self, Severity};
+use crate::capture::frame::FrameType;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 

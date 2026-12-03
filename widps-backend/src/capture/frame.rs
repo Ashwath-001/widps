@@ -1,4 +1,4 @@
-use crate::ie_parser;
+use crate::capture::ie_parser;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameType {

@@ -1,10 +1,10 @@
-use crate::client_tracker::ClientTracker;
-use crate::config::ConfigFlags;
-use crate::db::Database;
-use crate::ml_bridge::SharedPrediction;
-use crate::packet_stats::SharedTrafficHistory;
-use crate::sse::SharedBroadcaster;
-use crate::threat_scorer::ThreatScorer;
+use crate::detect::client_tracker::ClientTracker;
+use crate::app::config::ConfigFlags;
+use crate::store::db::Database;
+use crate::ml::bridge::SharedPrediction;
+use crate::capture::packet_stats::SharedTrafficHistory;
+use crate::api::sse::SharedBroadcaster;
+use crate::detect::threat_scorer::ThreatScorer;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
@@ -437,7 +437,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
         }
         "/api/profiles" => {
             // Behavioral profiler device summaries
-            let guard = crate::behavioral_profiler::SHARED_PROFILER.lock();
+            let guard = crate::detect::behavioral_profiler::SHARED_PROFILER.lock();
             match guard {
                 Ok(opt) => {
                     if let Some(ref profiler_arc) = *opt {
@@ -456,7 +456,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
         }
         "/api/honeypot/status" => {
             // Honeypot stats + connections + pending deployments
-            let hp = crate::honeypot::SHARED_MONITOR.lock();
+            let hp = crate::detect::honeypot::SHARED_MONITOR.lock();
             match hp {
                 Ok(guard) => {
                     if let Some(ref monitor_arc) = *guard {
@@ -498,7 +498,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                 .map(|h| h.to_string_lossy().to_string())
                 .unwrap_or_else(|_| "widps-sensor".to_string());
 
-            let sys_info = crate::report_generator::SystemInfo {
+            let sys_info = crate::api::report_generator::SystemInfo {
                 hostname,
                 interface_name: "wlan1mon".to_string(),
                 current_channel: ch,
@@ -509,7 +509,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
 
             let html = {
                 let db = database.lock().unwrap();
-                crate::report_generator::generate_incident_report(&db, &sys_info)
+                crate::api::report_generator::generate_incident_report(&db, &sys_info)
             };
 
             return ApiResponse::html(html);
@@ -572,7 +572,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
             if method == "POST" {
                 // Partial update: only the keys sent change, so one toggle cannot reset the others.
                 let patch = serde_json::from_str::<serde_json::Value>(body).unwrap_or(serde_json::Value::Null);
-                match crate::config::merge_patch(&config_flags.to_runtime_config(), &patch) {
+                match crate::app::config::merge_patch(&config_flags.to_runtime_config(), &patch) {
                     Ok((cfg, changed)) => {
                         config_flags.apply(&cfg);
                         if !changed.is_empty() {
@@ -596,7 +596,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                 (405, "{\"error\":\"POST required\"}".to_string())
             } else if let Ok(alert_id) = id_str.parse::<i64>() {
                 let db = database.lock().unwrap();
-                let success = db.ack_alert(alert_id, actor) != crate::db::AckResult::NotFound;
+                let success = db.ack_alert(alert_id, actor) != crate::store::db::AckResult::NotFound;
                 if success {
                     db.record_audit(&actor, "alert_ack", &alert_id.to_string(), "");
                     (200, "{\"status\":\"acknowledged\"}".to_string())
@@ -643,7 +643,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
         }
         "/api/intel" => {
             // Full threat intelligence — all devices with reputation
-            let guard = crate::threat_intel::SHARED_INTEL.lock().unwrap();
+            let guard = crate::detect::threat_intel::SHARED_INTEL.lock().unwrap();
             if let Some(ref intel) = *guard {
                 let i = intel.lock().unwrap();
                 let all = i.get_all_intel();
@@ -657,7 +657,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
             }
         }
         "/api/intel/threats" => {
-            let guard = crate::threat_intel::SHARED_INTEL.lock().unwrap();
+            let guard = crate::detect::threat_intel::SHARED_INTEL.lock().unwrap();
             if let Some(ref intel) = *guard {
                 let threats = intel.lock().unwrap().get_threats();
                 (200, serde_json::to_string(&threats).unwrap_or_else(|_| "[]".into()))
@@ -667,7 +667,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
         }
         "/api/intel/feed" => {
             // STIX-compatible threat feed export
-            let guard = crate::threat_intel::SHARED_INTEL.lock().unwrap();
+            let guard = crate::detect::threat_intel::SHARED_INTEL.lock().unwrap();
             if let Some(ref intel) = *guard {
                 let feed = intel.lock().unwrap().export_feed();
                 (200, serde_json::to_string_pretty(&feed).unwrap_or_else(|_| "{}".into()))
@@ -688,7 +688,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                 let reason = serde_json::from_str::<serde_json::Value>(&body_str).ok()
                     .and_then(|v| v["reason"].as_str().map(|s| s.to_string()));
 
-                let guard = crate::threat_intel::SHARED_INTEL.lock().unwrap();
+                let guard = crate::detect::threat_intel::SHARED_INTEL.lock().unwrap();
                 if matches!(action, "whitelist" | "blacklist" | "reset") {
                     database.lock().unwrap().record_audit(&actor, &format!("intel_{}", action), &mac,
                         reason.as_deref().unwrap_or(""));
@@ -730,7 +730,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                     } else if ssid.len() > 32 || ssid.chars().any(|c| c.is_control()) {
                         (400, "{\"error\":\"ssid must be at most 32 bytes without control characters\"}".to_string())
                     } else {
-                        let guard = crate::whitelist::SHARED_WHITELIST.lock().unwrap();
+                        let guard = crate::detect::whitelist::SHARED_WHITELIST.lock().unwrap();
                         if let Some(ref wl) = *guard {
                             let added = wl.lock().unwrap().add_trusted(ssid, bssid);
                             if added {
@@ -760,7 +760,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                 }
             } else {
                 // GET: list all trusted APs
-                let guard = crate::whitelist::SHARED_WHITELIST.lock().unwrap();
+                let guard = crate::detect::whitelist::SHARED_WHITELIST.lock().unwrap();
                 if let Some(ref wl) = *guard {
                     let entries = wl.lock().unwrap().get_all();
                     let list: Vec<serde_json::Value> = entries.into_iter()
@@ -780,10 +780,10 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
 /// Exports visible alerts to data/archive and hides them (nothing is deleted); returns (count, file).
 pub fn archive_alerts(database: &SharedDatabase, actor: &str) -> Result<(u32, String), String> {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f").to_string();
-    let dir = crate::alert::archive_dir();
+    let dir = crate::store::alert::archive_dir();
     let archive = dir.join(format!("alerts-{}.jsonl", stamp));
     let n = database.lock().unwrap_or_else(|e| e.into_inner()).archive_all_alerts(&archive, actor)?;
-    let jsonl = crate::alert::alerts_jsonl_path();
+    let jsonl = crate::store::alert::alerts_jsonl_path();
     if jsonl.exists() {
         let _ = std::fs::rename(&jsonl, dir.join(format!("widps_alerts-{}.jsonl", stamp)));
     }
@@ -798,7 +798,7 @@ pub fn normalize_mac(s: &str) -> Option<String> {
 }
 
 fn alerts_from_jsonl() -> String {
-    let contents = fs::read_to_string(crate::alert::alerts_jsonl_path()).unwrap_or_default();
+    let contents = fs::read_to_string(crate::store::alert::alerts_jsonl_path()).unwrap_or_default();
     let lines: Vec<&str> = contents.lines()
         .filter(|l| !l.trim().is_empty())
         .collect();

@@ -1,4 +1,13 @@
-use crate::api_server::{CaptureMode, RuntimeState};
+// Capture: monitor-mode pcap source, channel hopping and 802.11 frame parsing.
+pub mod channel_hopper;
+pub mod frame;
+pub mod ie_parser;
+pub mod packet_stats;
+pub mod radiotap;
+#[allow(dead_code)] // offline pcap helpers for replay tests; not wired yet
+pub mod replay;
+
+use crate::api::legacy::{CaptureMode, RuntimeState};
 use pcap::{Active, Capture};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};

@@ -1,7 +1,7 @@
 //! Behavioral Profiler — Per-Device Long-Term Pattern Analysis
 
-use crate::alert::{self, Severity};
-use crate::threat_scorer::ThreatScorer;
+use crate::store::alert::{self, Severity};
+use crate::detect::threat_scorer::ThreatScorer;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};

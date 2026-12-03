@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use crate::sse::SharedBroadcaster;
+use crate::api::sse::SharedBroadcaster;
 
 // Configuration
 #[derive(Debug, Clone)]

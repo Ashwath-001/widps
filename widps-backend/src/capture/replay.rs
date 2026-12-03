@@ -1,6 +1,5 @@
 use pcap::Capture;
 use std::path::Path;
-use std::thread;
 use std::time::Duration;
 
 pub fn open_pcap_file(path: &str) -> Option<Capture<pcap::Offline>> {

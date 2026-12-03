@@ -1,4 +1,4 @@
-use crate::alert::{self, Severity};
+use crate::store::alert::{self, Severity};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 const DISTINCT_SSID_THRESHOLD: usize = 5;

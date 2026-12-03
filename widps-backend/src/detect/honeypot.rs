@@ -1,10 +1,10 @@
 //! WIDPS Dynamic Honeypot — Attacker Confirmation & False Positive Eliminator
 
-use crate::alert::{self, Severity};
-use crate::sse::SharedBroadcaster;
-use crate::threat_scorer::ThreatScorer;
+use crate::store::alert::{self, Severity};
+use crate::api::sse::SharedBroadcaster;
+use crate::detect::threat_scorer::ThreatScorer;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::sync::{Arc, Mutex};

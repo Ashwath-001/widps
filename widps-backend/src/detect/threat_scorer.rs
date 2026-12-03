@@ -1,4 +1,4 @@
-use crate::alert::{self, Severity};
+use crate::store::alert::{self, Severity};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

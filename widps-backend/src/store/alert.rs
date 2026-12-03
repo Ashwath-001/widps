@@ -4,7 +4,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::Mutex;
 
-use crate::sse::SharedBroadcaster;
+use crate::api::sse::SharedBroadcaster;
 
 /// JSONL mirror of alerts; tests use a per-process temp directory so they never touch the working copy.
 pub fn alerts_jsonl_path() -> std::path::PathBuf {
@@ -53,13 +53,13 @@ struct AlertLine<'a> {
 
 static ALERT_FILE_LOCK: Mutex<()> = Mutex::new(());
 static SSE_BROADCASTER: Mutex<Option<SharedBroadcaster>> = Mutex::new(None);
-static DB_HANDLE: Mutex<Option<crate::db::SharedDb>> = Mutex::new(None);
+static DB_HANDLE: Mutex<Option<crate::store::db::SharedDb>> = Mutex::new(None);
 
 pub fn set_broadcaster(broadcaster: SharedBroadcaster) {
     *SSE_BROADCASTER.lock().unwrap() = Some(broadcaster);
 }
 
-pub fn set_database(db: crate::db::SharedDb) {
+pub fn set_database(db: crate::store::db::SharedDb) {
     *DB_HANDLE.lock().unwrap() = Some(db);
 }
 

@@ -1,5 +1,4 @@
-use crate::db::Database;
-use std::sync::{Arc, Mutex};
+use crate::store::db::Database;
 
 pub fn generate_incident_report(db: &Database, system_info: &SystemInfo) -> String {
     let alerts = db.get_recent_alerts(500);

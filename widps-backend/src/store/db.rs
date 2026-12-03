@@ -1,4 +1,4 @@
-use crate::audit;
+use crate::store::audit;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -115,7 +115,7 @@ impl Database {
         ").expect("Failed to create audit tables");
         // Migration: add shap_explanations table if not already created above (handled by CREATE TABLE IF NOT...
 
-        crate::auth::migrate(&conn);
+        crate::api::auth::migrate(&conn);
 
         Self { conn }
     }

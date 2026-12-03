@@ -1,6 +1,6 @@
 // `widps admin ...`: manage dashboard users from the sensor's shell.
-use crate::auth::{self, Role};
-use crate::db::Database;
+use crate::api::auth::{self, Role};
+use crate::store::db::Database;
 use std::io::{BufRead, IsTerminal, Write};
 
 const USAGE: &str = "usage:
