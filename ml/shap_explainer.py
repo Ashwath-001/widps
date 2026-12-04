@@ -15,27 +15,58 @@ except ImportError:
     SHAP_AVAILABLE = False
     print("[WARN] shap not installed. Run: pip install shap", file=sys.stderr)
 
-OUTPUT_DIR = Path(os.environ.get("WIDPS_MODEL_DIR", "ml/output"))
+
+_ML_DIR = Path(__file__).resolve().parent
+
+
+def _resolve_model_dir() -> Path:
+    env_dir = os.environ.get("WIDPS_MODEL_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    mgmt_dir = _ML_DIR / "output_mgmt"
+    if (mgmt_dir / "model_rf.joblib").exists():
+        return mgmt_dir
+    return _ML_DIR / "output"
+
+
+OUTPUT_DIR = _resolve_model_dir()
 MODEL_PATH = OUTPUT_DIR / "model_rf.joblib"
 TFIDF_PATH = OUTPUT_DIR / "tfidf_vectorizer.joblib"
 LABEL_ENCODER_PATH = OUTPUT_DIR / "label_encoder.joblib"
 FEATURE_NAMES_PATH = OUTPUT_DIR / "feature_names.txt"
 
 
+def _extract_class_shap(shap_values, class_idx: int) -> np.ndarray:
+    """Normalizes TreeExplainer output across shap versions (list vs 3D/2D ndarray)."""
+    if isinstance(shap_values, list):
+        return np.asarray(shap_values[class_idx][0], dtype=np.float64)
+    arr = np.asarray(shap_values, dtype=np.float64)
+    if arr.ndim == 3:
+        # shape: (n_samples, n_features, n_classes)
+        return arr[0, :, class_idx]
+    if arr.ndim == 2:
+        return arr[0]
+    return arr.reshape(-1)
+
+
 class ShapExplainer:
     """Wraps SHAP TreeExplainer for the WIDPS Random Forest model."""
 
-    def __init__(self):
+    def __init__(self, model_dir: Path | None = None):
         if not SHAP_AVAILABLE:
             raise ImportError("shap package required: pip install shap")
 
-        self.model = joblib.load(MODEL_PATH)
-        self.label_encoder = joblib.load(LABEL_ENCODER_PATH)
-        self.feature_names = FEATURE_NAMES_PATH.read_text().strip().split("\n")
+        out_dir = model_dir or OUTPUT_DIR
+        from model_integrity import verify_dir
+        verify_dir(out_dir)
+
+        self.model = joblib.load(out_dir / "model_rf.joblib")
+        self.label_encoder = joblib.load(out_dir / "label_encoder.joblib")
+        self.feature_names = (out_dir / "feature_names.txt").read_text().strip().split("\n")
         self.classes = self.label_encoder.classes_
 
         # TreeExplainer is fast for Random Forest (exact SHAP values)
-        sys.stderr.write("[SHAP] Initializing TreeExplainer...\n")
+        sys.stderr.write(f"[SHAP] Initializing TreeExplainer from {out_dir}...\n")
         self.explainer = shap.TreeExplainer(self.model)
         sys.stderr.write(f"[SHAP] Ready. Features: {len(self.feature_names)}, Classes: {self.classes.tolist()}\n")
 
@@ -46,33 +77,26 @@ class ShapExplainer:
 
         t0 = time.perf_counter()
 
-        # Get prediction
-        prediction = self.model.predict(features)[0]
+        prediction = int(self.model.predict(features)[0])
         probabilities = self.model.predict_proba(features)[0]
-        label = self.label_encoder.inverse_transform([prediction])[0]
+        label = str(self.label_encoder.inverse_transform([prediction])[0])
         confidence = float(probabilities[prediction])
 
-        # Compute SHAP values
         shap_values = self.explainer.shap_values(features)
-
         explain_ms = (time.perf_counter() - t0) * 1000
 
-        # shap_values is a list of arrays, one per class
-        if isinstance(shap_values, list):
-            class_shap = shap_values[prediction][0]
-        else:
-            class_shap = shap_values[0]
-
-        # Get top-K features by absolute SHAP value
+        class_shap = _extract_class_shap(shap_values, prediction)
         abs_shap = np.abs(class_shap)
         top_indices = np.argsort(abs_shap)[::-1][:top_k]
 
         top_features = []
+        total_abs = float(abs_shap.sum())
         for idx in top_indices:
-            feature_name = self.feature_names[idx] if idx < len(self.feature_names) else f"feature_{idx}"
-            shap_val = float(class_shap[idx])
-            feature_val = float(features[0, idx])
-            contribution_pct = float(abs_shap[idx] / abs_shap.sum() * 100) if abs_shap.sum() > 0 else 0.0
+            idx_i = int(idx)
+            feature_name = self.feature_names[idx_i] if idx_i < len(self.feature_names) else f"feature_{idx_i}"
+            shap_val = float(class_shap[idx_i])
+            feature_val = float(features[0, idx_i])
+            contribution_pct = float(abs_shap[idx_i] / total_abs * 100) if total_abs > 0 else 0.0
 
             top_features.append({
                 "feature": feature_name,
@@ -82,25 +106,27 @@ class ShapExplainer:
                 "direction": "attack" if shap_val > 0 else "normal",
             })
 
-        # Build per-class probabilities with SHAP base values
         class_explanations = {}
         for i, cls in enumerate(self.classes):
-            if isinstance(shap_values, list):
-                cls_shap = shap_values[i][0]
-            else:
-                cls_shap = shap_values[0]
-
-            class_explanations[cls] = {
+            cls_shap = _extract_class_shap(shap_values, i)
+            class_explanations[str(cls)] = {
                 "probability": round(float(probabilities[i]), 4),
                 "top_3_features": [],
             }
             cls_top = np.argsort(np.abs(cls_shap))[::-1][:3]
             for idx in cls_top:
-                fname = self.feature_names[idx] if idx < len(self.feature_names) else f"feature_{idx}"
-                class_explanations[cls]["top_3_features"].append({
+                idx_i = int(idx)
+                fname = self.feature_names[idx_i] if idx_i < len(self.feature_names) else f"feature_{idx_i}"
+                class_explanations[str(cls)]["top_3_features"].append({
                     "feature": fname,
-                    "shap_value": round(float(cls_shap[idx]), 6),
+                    "shap_value": round(float(cls_shap[idx_i]), 6),
                 })
+
+        expected = self.explainer.expected_value
+        if isinstance(expected, (list, np.ndarray)):
+            base_value = float(np.asarray(expected).reshape(-1)[prediction])
+        else:
+            base_value = float(expected)
 
         return {
             "label": label,
@@ -108,7 +134,7 @@ class ShapExplainer:
             "explain_ms": round(explain_ms, 2),
             "top_features": top_features,
             "class_explanations": class_explanations,
-            "base_value": float(self.explainer.expected_value[prediction]) if isinstance(self.explainer.expected_value, (list, np.ndarray)) else float(self.explainer.expected_value),
+            "base_value": base_value,
             "total_features": len(self.feature_names),
         }
 
@@ -133,15 +159,14 @@ def test_on_dataset():
     test_path = OUTPUT_DIR / "features_test.csv"
     if not test_path.exists():
         print(f"[ERROR] Test data not found: {test_path}")
-        print("        Run first: python ml/legacy/feature_extraction.py")
         return
 
     test_df = pd.read_csv(test_path)
-    feature_cols = [c for c in test_df.columns if c not in ("label", "label_name")]
+    meta = {"label", "label_name", "file", "folder"}
+    feature_cols = [c for c in test_df.columns if c not in meta]
 
-    # Sample 5 from each class for demonstration
     print(f"[Test] Loaded {len(test_df)} test samples")
-    print(f"[Test] Explaining 5 samples per class...\n")
+    print("[Test] Explaining 5 samples per class...\n")
 
     for class_name in explainer.classes:
         class_samples = test_df[test_df["label_name"] == class_name]
@@ -166,11 +191,6 @@ def test_on_dataset():
                 print(f"  {feat['feature']:<35} {feat['shap_value']:>10.4f} "
                       f"{feat['feature_value']:>10.2f} {feat['contribution_pct']:>6.1f}% "
                       f"{'↑ATK' if feat['direction'] == 'attack' else '↓NRM':>6}")
-
-    print(f"\n\n{'=' * 70}")
-    print("SHAP analysis complete.")
-    print("These explanations show WHY the model made each classification decision.")
-    print(f"{'=' * 70}\n")
 
 
 def stdin_mode():
@@ -198,20 +218,9 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="WIDPS SHAP Explainability")
-    parser.add_argument("--test", action="store_true", help="Run on test dataset")
-    parser.add_argument("--stdin", action="store_true", help="Read features from stdin (pipe mode)")
+    parser.add_argument("--test", action="store_true", help="Test SHAP on dataset samples")
+    parser.add_argument("--stdin", action="store_true", help="Read feature vectors from stdin")
     args = parser.parse_args()
-
-    if not MODEL_PATH.exists():
-        print(f"[ERROR] Model not found at {MODEL_PATH}")
-        print("        Run first: python ml/legacy/train_model.py")
-        sys.exit(1)
-
-    if not SHAP_AVAILABLE:
-        print("[ERROR] shap package not installed.")
-        print("        Install: pip install shap")
-        sys.exit(1)
-
     if args.stdin:
         stdin_mode()
     else:

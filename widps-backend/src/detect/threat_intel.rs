@@ -9,6 +9,7 @@ use std::time::Instant;
 // LAYER 1: Indicators of Compromise
 
 /// Known attack hardware OUI prefixes (first 3 octets of MAC)
+#[allow(dead_code)]
 const ATTACK_HARDWARE_OUIS: &[(&str, &str)] = &[
     ("00:C0:CA", "WiFi Pineapple (Hak5)"),
     ("00:13:37", "WiFi Pineapple (Hak5 Mark VII)"),
@@ -26,6 +27,7 @@ const ATTACK_HARDWARE_OUIS: &[(&str, &str)] = &[
 ];
 
 /// Suspicious SSID patterns (regex-like matching)
+#[allow(dead_code)]
 const SUSPICIOUS_SSID_PATTERNS: &[(&str, &str, i32)] = &[
     // (contains, reason, reputation_penalty)
     ("Free", "Common lure SSID pattern", -5),
@@ -41,6 +43,7 @@ const SUSPICIOUS_SSID_PATTERNS: &[(&str, &str, i32)] = &[
 ];
 
 /// Check if a MAC address is locally administered (bit 1 of first octet)
+#[allow(dead_code)]
 fn is_locally_administered_mac(mac: &str) -> bool {
     let first_octet = mac.split(':').next().unwrap_or("00");
     if let Ok(byte) = u8::from_str_radix(first_octet, 16) {
@@ -51,6 +54,7 @@ fn is_locally_administered_mac(mac: &str) -> bool {
 }
 
 /// Check if MAC matches known attack hardware
+#[allow(dead_code)]
 fn check_attack_hardware(mac: &str) -> Option<&'static str> {
     let prefix = mac.to_uppercase();
     for (oui, description) in ATTACK_HARDWARE_OUIS {
@@ -62,6 +66,7 @@ fn check_attack_hardware(mac: &str) -> Option<&'static str> {
 }
 
 /// Check SSID against suspicious patterns
+#[allow(dead_code)]
 fn check_suspicious_ssid(ssid: &str) -> Vec<(&'static str, i32)> {
     let mut matches = Vec::new();
     for (pattern, reason, penalty) in SUSPICIOUS_SSID_PATTERNS {
@@ -73,6 +78,7 @@ fn check_suspicious_ssid(ssid: &str) -> Vec<(&'static str, i32)> {
 }
 
 /// Compute Levenshtein distance between two strings (for SSID similarity)
+#[allow(dead_code)]
 fn levenshtein(a: &str, b: &str) -> usize {
     let a_len = a.len();
     let b_len = b.len();
@@ -173,6 +179,7 @@ pub struct ReputationEvent {
 }
 
 // Internal mutable state
+#[allow(dead_code)]
 struct IntelRecord {
     mac: String,
     ssid: Option<String>,
@@ -190,6 +197,7 @@ struct IntelRecord {
     seen_encryptions: Vec<String>,
 }
 
+#[allow(dead_code)]
 impl IntelRecord {
     fn new(mac: &str) -> Self {
         Self {
@@ -284,6 +292,7 @@ pub struct ThreatIntelPlatform {
     known_ssids: Vec<String>,
 }
 
+#[allow(dead_code)]
 impl ThreatIntelPlatform {
     pub fn new() -> Self {
         Self {
@@ -294,7 +303,7 @@ impl ThreatIntelPlatform {
 
     /// Register known legitimate SSIDs (from whitelist) for similarity detection
     pub fn register_known_ssids(&mut self, ssids: &[String]) {
-        self.known_ssids = ssids.clone().to_vec();
+        self.known_ssids = ssids.to_vec();
     }
 
     /// Process a device observation — the main entry point.
@@ -348,8 +357,7 @@ impl ThreatIntelPlatform {
 
             if is_local {
                 record.enrichment.is_locally_administered = true;
-                record.ioc_matches.push("Locally administered MAC address (randomized/spoofed)".to_string());
-                record.apply_delta(-8, "Locally administered MAC (potential spoof)", "system");
+                // Campus/mobile devices routinely use randomized MACs or hotspots; record telemetry without alarm spam.
             }
 
             for (reason, penalty) in &ssid_matches {

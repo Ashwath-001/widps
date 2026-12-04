@@ -27,10 +27,12 @@ sed -i "s|/home/ashh/widps|$PROJECT_DIR|g" "$SERVICE_FILE"
 echo "[2/4] Installing systemd service..."
 cp "$SERVICE_FILE" /etc/systemd/system/widps.service
 
-# Create data directory
-echo "[3/4] Creating data directories..."
-mkdir -p "$PROJECT_DIR/data/logs"
-mkdir -p "$PROJECT_DIR/data/honeypot_forensics"
+# Create unprivileged service account and data directories
+echo "[3/4] Creating unprivileged 'widps' user and data directories..."
+id -u widps >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin -d "$PROJECT_DIR/widps-backend" widps
+mkdir -p "$PROJECT_DIR/widps-backend/data/logs" "$PROJECT_DIR/widps-backend/data/honeypot_forensics" "$PROJECT_DIR/widps-backend/data/archive"
+chown -R widps:widps "$PROJECT_DIR/widps-backend/data" "$PROJECT_DIR/widps-backend/config"
+chown widps:widps "$PROJECT_DIR/widps-backend"
 
 # Enable and start
 echo "[4/4] Enabling service..."

@@ -135,6 +135,84 @@ pub fn parse_frame(data: &[u8], radiotap_len: usize, rssi: Option<i8>) -> Option
     })
 }
 
+#[derive(Debug, Clone)]
+pub struct EapolFrame {
+    pub bssid: String,
+    pub src: String,
+    pub dst: String,
+    pub message_num: u8,
+    pub retry: bool,
+}
+
+/// Parses an unencrypted 802.11 Data frame containing an LLC/SNAP EAPOL-Key (0x888E) payload.
+pub fn parse_eapol_frame(data: &[u8], radiotap_len: usize) -> Option<EapolFrame> {
+    if data.len() < radiotap_len + 24 {
+        return None;
+    }
+    let fc1 = data[radiotap_len];
+    let fc2 = data[radiotap_len + 1];
+    let version = fc1 & 0x03;
+    let ftype = (fc1 >> 2) & 0x03;
+    if version != 0 || ftype != 2 || (fc2 & 0x40) != 0 {
+        return None; // Only unencrypted 802.11 Data frames carry plaintext EAPOL-Key
+    }
+
+    let to_ds = (fc2 & 0x01) != 0;
+    let from_ds = (fc2 & 0x02) != 0;
+    let retry = (fc2 & 0x08) != 0;
+    let is_qos = (fc1 & 0x80) != 0;
+
+    let mut hdr_len = 24usize;
+    if to_ds && from_ds {
+        hdr_len += 6; // 4th address
+    }
+    if is_qos {
+        hdr_len += 2;
+    }
+
+    // Need LLC/SNAP (8) + EAPOL header (4) + Key Descriptor + Key Info (3) = 15 bytes after 802.11 header
+    if data.len() < radiotap_len + hdr_len + 15 {
+        return None;
+    }
+
+    let addr1 = format_mac(&data[radiotap_len + 4..radiotap_len + 10]);
+    let addr2 = format_mac(&data[radiotap_len + 10..radiotap_len + 16]);
+    let addr3 = format_mac(&data[radiotap_len + 16..radiotap_len + 22]);
+    let (bssid, src, dst) = match (to_ds, from_ds) {
+        (true, false) => (addr1, addr2, addr3),
+        (false, true) => (addr2.clone(), addr2, addr1),
+        _ => (addr3, addr2, addr1),
+    };
+
+    let llc = &data[radiotap_len + hdr_len..];
+    // LLC/SNAP: AA AA 03 00 00 00 88 8E
+    if llc[..8] != [0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x88, 0x8E] {
+        return None;
+    }
+    // EAPOL packet type 3 == EAPOL-Key
+    if llc[9] != 3 {
+        return None;
+    }
+    let key_info = u16::from_be_bytes([llc[13], llc[14]]);
+    let ack = (key_info & 0x0080) != 0;
+    let mic = (key_info & 0x0100) != 0;
+    let secure = (key_info & 0x0200) != 0;
+    let install = (key_info & 0x0040) != 0;
+
+    let message_num = match (ack, mic, install, secure) {
+        (true, false, _, _) => 1,
+        (false, true, _, false) => 2,
+        (true, true, _, _) => 3,
+        (false, true, _, true) => 4,
+        _ => 0,
+    };
+    if message_num == 0 {
+        return None;
+    }
+
+    Some(EapolFrame { bssid, src, dst, message_num, retry })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,5 +445,23 @@ mod tests {
         assert_eq!(f.reason_code, 0);
         let f = parse(&build(0x80, 0x00, 1, &[0x07, 0x00, 0, 0])).unwrap();
         assert_eq!(f.reason_code, 0);
+    }
+
+    #[test]
+    fn parses_eapol_m3_key_frame() {
+        // QoS Data frame (fc1=0x88, FromDS=0x02), 24 + 2 QoS + LLC/SNAP + EAPOL-Key M3
+        let mut pkt = vec![0u8, 0, RT_LEN as u8, 0, 0, 0, 0, 0];
+        pkt.extend_from_slice(&[0x88, 0x02, 0x00, 0x00]); // fc + dur
+        pkt.extend_from_slice(&[0x11, 0x22, 0x33, 0x44, 0x55, 0x66]); // addr1 (dst)
+        pkt.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]); // addr2 (bssid/src)
+        pkt.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]); // addr3
+        pkt.extend_from_slice(&[0x10, 0x00]); // seq
+        pkt.extend_from_slice(&[0x00, 0x00]); // qos ctrl
+        pkt.extend_from_slice(&[0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x88, 0x8E]); // SNAP
+        // EAPOL v2, type 3 (Key), len 95, desc 2 (RSN), key_info 0x13CA (Ack+MIC+Install+Secure)
+        pkt.extend_from_slice(&[0x02, 0x03, 0x00, 0x5F, 0x02, 0x13, 0xCA]);
+        let e = parse_eapol_frame(&pkt, RT_LEN).unwrap();
+        assert_eq!(e.message_num, 3);
+        assert_eq!(e.bssid, "AA:BB:CC:DD:EE:FF");
     }
 }

@@ -23,7 +23,7 @@ impl ProbeFloodDetector {
         }
     }
 
-    pub fn process(&mut self, mac: &str, ssid: &str) {
+    pub fn process(&mut self, mac: &str, ssid: &str) -> bool {
         let now = Instant::now();
         let entry = self.devices.entry(mac.to_string()).or_insert_with(|| DeviceProbeState {
             count: 0,
@@ -54,7 +54,9 @@ impl ProbeFloodDetector {
                         mac, entry.count, FLOOD_WINDOW, ssid
                     ),
                 );
+                return true;
             }
         }
+        false
     }
 }

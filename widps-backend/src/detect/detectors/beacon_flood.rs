@@ -21,7 +21,7 @@ impl BeaconFloodDetector {
         Self { counts: HashMap::new() }
     }
 
-    pub fn process(&mut self, bssid: &str, ssid: &str) {
+    pub fn process(&mut self, bssid: &str, ssid: &str) -> bool {
         let now = Instant::now();
         let state = self.counts.entry(bssid.to_string()).or_insert_with(|| BssidState {
             count: 0,
@@ -53,7 +53,9 @@ impl BeaconFloodDetector {
                         bssid, state.count, ssid
                     ),
                 );
+                return true;
             }
         }
+        false
     }
 }

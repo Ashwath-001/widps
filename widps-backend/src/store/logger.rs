@@ -9,6 +9,7 @@ const LOG_DIR: &str = "data/logs";
 const MAX_LOG_SIZE_BYTES: u64 = 50 * 1024 * 1024; // 50 MB per file
 
 // Log Levels
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     Trace = 0,
@@ -59,6 +60,7 @@ pub struct Logger {
     min_level: Level,
     hostname: String,
     pid: u32,
+    #[allow(dead_code)]
     current_file: Option<String>,
     stdout_enabled: bool,
     file_enabled: bool,
@@ -95,10 +97,11 @@ impl Logger {
         if self.file_enabled {
             let path = Self::log_file_path();
 
-            // Rotate if file too large
+            // Rotate if file too large (keep timestamped archive instead of overwriting .1)
             if let Ok(meta) = fs::metadata(&path) {
                 if meta.len() > MAX_LOG_SIZE_BYTES {
-                    let rotated = format!("{}.1", path);
+                    let stamp = chrono::Local::now().format("%H%M%S").to_string();
+                    let rotated = format!("{}.{}", path, stamp);
                     let _ = fs::rename(&path, &rotated);
                 }
             }
@@ -153,7 +156,39 @@ pub fn log(level: Level, service: &str, message: &str, fields: &[(&str, serde_js
     }
 }
 
+/// Deletes structured log files older than `max_age_days` (keeps today's log intact).
+pub fn prune_logs_older_than(max_age_days: u32) -> u32 {
+    if max_age_days == 0 {
+        return 0;
+    }
+    let cutoff = chrono::Local::now() - chrono::Duration::days(max_age_days as i64);
+    let cutoff_epoch = cutoff.timestamp();
+    let Ok(entries) = fs::read_dir(LOG_DIR) else { return 0 };
+    let mut removed = 0u32;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("widps-") {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            if let Ok(modified) = meta.modified() {
+                if let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH) {
+                    if (dur.as_secs() as i64) < cutoff_epoch && fs::remove_file(&p).is_ok() {
+                        removed += 1;
+                    }
+                }
+            }
+        }
+    }
+    removed
+}
+
 /// Log with a duration measurement (for timing operations)
+#[allow(dead_code)]
 pub fn log_timed(level: Level, service: &str, message: &str, started: Instant, fields: &[(&str, serde_json::Value)]) {
     let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
 
@@ -188,6 +223,37 @@ pub fn log_timed(level: Level, service: &str, message: &str, started: Instant, f
     if let Ok(json) = serde_json::to_string(&entry) {
         logger.write_entry(&json);
     }
+}
+
+/// Deletes structured log files older than `max_age_days` (keeps today's log intact).
+pub fn prune_logs_older_than(max_age_days: u32) -> u32 {
+    if max_age_days == 0 {
+        return 0;
+    }
+    let cutoff = chrono::Local::now() - chrono::Duration::days(max_age_days as i64);
+    let cutoff_epoch = cutoff.timestamp();
+    let Ok(entries) = fs::read_dir(LOG_DIR) else { return 0 };
+    let mut removed = 0u32;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("widps-") {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            if let Ok(modified) = meta.modified() {
+                if let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH) {
+                    if (dur.as_secs() as i64) < cutoff_epoch && fs::remove_file(&p).is_ok() {
+                        removed += 1;
+                    }
+                }
+            }
+        }
+    }
+    removed
 }
 
 // Convenience macros

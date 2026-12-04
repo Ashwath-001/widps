@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Terminal, Filter, RefreshCw, Download } from 'lucide-react';
+import { Terminal, Filter, RefreshCw, Download, Lock } from 'lucide-react';
 import Card from '../components/common/Card';
 import Select from '../components/common/Select';
+import { useSession } from '../components/auth/SessionContext';
 
 interface LogEntry {
   '@timestamp': string;
@@ -68,6 +69,8 @@ async function fetchServices(): Promise<string[]> {
 }
 
 export default function SystemLogs() {
+  const { session } = useSession() ?? {};
+  const isAdmin = session?.role === 'admin';
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [services, setServices] = useState<string[]>([]);
   const [levelFilter, setLevelFilter] = useState<string>('');
@@ -78,6 +81,7 @@ export default function SystemLogs() {
   const [expanded, setExpanded] = useState<number | null>(null);
 
   const refresh = useCallback(async () => {
+    if (!isAdmin) return;
     setLoading(true);
     const [logsData, svcData] = await Promise.all([
       fetchLogs(levelFilter || undefined, serviceFilter || undefined, limit),
@@ -86,17 +90,29 @@ export default function SystemLogs() {
     setLogs(logsData);
     if (svcData.length > 0) setServices(svcData);
     setLoading(false);
-  }, [levelFilter, serviceFilter, limit]);
+  }, [isAdmin, levelFilter, serviceFilter, limit]);
 
   useEffect(() => {
     refresh();
   }, [refresh]);
 
   useEffect(() => {
-    if (!autoRefresh) return;
+    if (!autoRefresh || !isAdmin) return;
     const id = setInterval(refresh, 3000);
     return () => clearInterval(id);
-  }, [autoRefresh, refresh]);
+  }, [autoRefresh, isAdmin, refresh]);
+
+  if (!isAdmin) {
+    return (
+      <Card className="p-10 text-center space-y-2" hover={false}>
+        <Lock size={32} className="mx-auto text-[var(--color-text-muted)]" />
+        <h2 className="text-base font-semibold">Administrator Role Required</h2>
+        <p className="text-xs text-[var(--color-text-secondary)] max-w-md mx-auto">
+          System logs contain internal sensor diagnostics and are restricted to administrator sessions.
+        </p>
+      </Card>
+    );
+  }
 
   const exportLogs = () => {
     const content = logs.map(l => JSON.stringify(l)).join('\n');

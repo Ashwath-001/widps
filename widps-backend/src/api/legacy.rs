@@ -179,6 +179,8 @@ pub struct ScannedAp {
     pub beacon_interval_ms: u16,
     pub client_count: u32,
     pub status: String,
+    pub category: String,
+    pub randomized_mac: bool,
     pub first_seen: String,
     pub last_seen: String,
     /// Last 20 RSSI readings for sparkline visualization
@@ -234,20 +236,27 @@ pub struct ApiCtx {
     pub sse_broadcaster: SharedBroadcaster,
     pub config_flags: SharedConfigFlags,
     pub database: SharedDatabase,
+    pub webhook_config: crate::api::webhook::SharedWebhookConfig,
 }
 
 pub struct ApiResponse {
     pub status: u16,
     pub content_type: &'static str,
     pub body: String,
+    pub csp: Option<&'static str>,
 }
 
 impl ApiResponse {
     pub fn json(status: u16, body: String) -> Self {
-        Self { status, content_type: "application/json", body }
+        Self { status, content_type: "application/json", body, csp: None }
     }
     fn html(body: String) -> Self {
-        Self { status: 200, content_type: "text/html; charset=utf-8", body }
+        Self {
+            status: 200,
+            content_type: "text/html; charset=utf-8",
+            body,
+            csp: Some("default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+        }
     }
 }
 
@@ -255,7 +264,7 @@ impl ApiResponse {
 pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str) -> ApiResponse {
     let ApiCtx {
         runtime, ap_store, current_channel, client_tracker, packets_per_second, traffic_history,
-        ml_prediction, threat_scorer, sse_broadcaster, config_flags, database,
+        ml_prediction, threat_scorer, sse_broadcaster, config_flags, database, webhook_config,
     } = ctx;
     let url_path = raw_url.split('?').next().unwrap_or(raw_url).trim_end_matches('/');
     let (status, body) = match url_path {
@@ -279,37 +288,34 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
             } else {
                 let db = database.lock().unwrap();
                 let rows = db.get_recent_alerts(200);
-                if rows.is_empty() {
-                    (200, alerts_from_jsonl())
-                } else {
-                    (200, serde_json::to_string(&rows.iter().map(|r| {
-                        serde_json::json!({
-                            "id": r.id,
-                            "time": r.timestamp,
-                            "severity": r.severity,
-                            "title": r.title,
-                            "detail": r.detail,
-                            "acknowledged": r.acknowledged,
-                            "hmac_signature": r.hmac_signature,
-                        })
-                    }).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()))
-                }
+                (200, serde_json::to_string(&rows.iter().map(|r| {
+                    serde_json::json!({
+                        "id": r.id,
+                        "time": r.timestamp,
+                        "severity": r.severity,
+                        "title": r.title,
+                        "detail": r.detail,
+                        "acknowledged": r.acknowledged,
+                        "hmac_signature": r.hmac_signature,
+                    })
+                }).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()))
             }
         }
         "/api/networks" | "/api/aps" => {
+            let tracker = client_tracker.lock().unwrap();
             let list: Vec<ScannedAp> = {
                 let store = ap_store.lock().unwrap();
-                store.values().cloned().collect()
+                store
+                    .values()
+                    .cloned()
+                    .map(|mut ap| {
+                        ap.client_count = tracker.clients_for_bssid(&ap.bssid);
+                        ap
+                    })
+                    .collect()
             };
-            if list.is_empty() {
-                if let Ok(file_contents) = fs::read_to_string("widps_networks.json") {
-                    (200, file_contents)
-                } else {
-                    (200, "[]".to_string())
-                }
-            } else {
-                (200, serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()))
-            }
+            drop(tracker);
+            (200, serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()))
         }
         "/api/status" => {
             let ap_count = ap_store.lock().unwrap().len();
@@ -370,16 +376,23 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
             (200, serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into()))
         }
         "/api/ai/accuracy" => {
+            static EVAL_CACHE: std::sync::OnceLock<Mutex<Option<(std::time::Instant, u16, String)>>> = std::sync::OnceLock::new();
+            let cache = EVAL_CACHE.get_or_init(|| Mutex::new(None));
+            if let Ok(guard) = cache.lock() {
+                if let Some((ts, st, ref body)) = *guard {
+                    if ts.elapsed() < std::time::Duration::from_secs(60) {
+                        return ApiResponse::json(st, body.clone());
+                    }
+                }
+            }
             // Run inference.py --evaluate-json and return confusion matrix
-            let python = if std::path::Path::new("ml/.venv/bin/python").exists() {
-                "ml/.venv/bin/python"
-            } else {
-                "python3"
-            };
-            let output = std::process::Command::new(python)
-                .args(&["ml/inference.py", "--evaluate-json"])
+            let (python, script) = crate::ml::bridge::MlBridge::resolve_ml_paths();
+            let _ = std::fs::create_dir_all("/tmp/widps-matplotlib");
+            let output = std::process::Command::new(&python)
+                .env("MPLCONFIGDIR", "/tmp/widps-matplotlib")
+                .args(&[script.as_str(), "--evaluate-json"])
                 .output();
-            match output {
+            let res = match output {
                 Ok(o) if o.status.success() => {
                     let json_str = String::from_utf8_lossy(&o.stdout).to_string();
                     (200, json_str)
@@ -391,7 +404,13 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                 Err(e) => {
                     (500, format!("{{\"error\":\"failed to spawn python\",\"detail\":\"{}\"}}", e))
                 }
+            };
+            if res.0 == 200 {
+                if let Ok(mut guard) = cache.lock() {
+                    *guard = Some((std::time::Instant::now(), res.0, res.1.clone()));
+                }
             }
+            res
         }
         "/api/threats" => {
             let scorer = threat_scorer.lock().unwrap();
@@ -500,7 +519,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
 
             let sys_info = crate::api::report_generator::SystemInfo {
                 hostname,
-                interface_name: "wlan1mon".to_string(),
+                interface_name: runtime.interface_name(),
                 current_channel: ch,
                 packets_per_second: pps,
                 engine_status: "Active".to_string(),
@@ -515,40 +534,31 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
             return ApiResponse::html(html);
         }
         "/api/logs" => {
-            // Query structured logs from today's log file
+            // Query structured logs from today's log file (capped to last 4 MB and max 500 items)
             let query_str = raw_url.split('?').nth(1).unwrap_or("");
             let params: std::collections::HashMap<&str, &str> = query_str
                 .split('&')
                 .filter_map(|p| p.split_once('='))
                 .collect();
 
-            let limit: usize = params.get("limit").and_then(|v| v.parse().ok()).unwrap_or(100);
+            let limit: usize = params.get("limit").and_then(|v| v.parse().ok()).unwrap_or(100).clamp(1, 500);
             let level_filter = params.get("level").map(|s| s.to_uppercase());
             let service_filter = params.get("service").copied();
 
             let log_path = format!("data/logs/widps-{}.jsonl", chrono::Local::now().format("%Y-%m-%d"));
-            let content = fs::read_to_string(&log_path).unwrap_or_default();
+            let content = read_log_tail(&log_path, 4 * 1024 * 1024);
 
-            let mut lines: Vec<&str> = content.lines().rev().collect();
-
-            // Apply filters
-            if level_filter.is_some() || service_filter.is_some() {
-                lines.retain(|line| {
-                    let level_ok = match &level_filter {
-                        Some(lvl) => line.contains(&format!("\"level\":\"{}\"", lvl)),
-                        None => true,
-                    };
-                    let service_ok = match service_filter {
-                        Some(svc) => line.contains(&format!("\"service\":\"{}\"", svc)),
-                        None => true,
-                    };
-                    level_ok && service_ok
-                });
-            }
-
-            let limited: Vec<&str> = lines.into_iter().take(limit).collect();
-            let body = format!("[{}]", limited.join(","));
-            (200, body)
+            let items: Vec<serde_json::Value> = content
+                .lines()
+                .rev()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter(|v| {
+                    level_filter.as_deref().is_none_or(|lv| v["level"].as_str() == Some(lv))
+                        && service_filter.is_none_or(|svc| v["service"].as_str() == Some(svc))
+                })
+                .take(limit)
+                .collect();
+            (200, serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()))
         }
         "/api/logs/services" => {
             // Return list of unique services found in today's logs
@@ -579,7 +589,11 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                             let detail = serde_json::to_value(&cfg).ok()
                                 .map(|v| changed.iter().map(|k| format!("{}={}", k, v[k])).collect::<Vec<_>>().join(", "))
                                 .unwrap_or_default();
-                            database.lock().unwrap().record_audit(actor, "config_change", "runtime_config", &detail);
+                            let db = database.lock().unwrap();
+                            if let Ok(cfg_json) = serde_json::to_string(&cfg) {
+                                let _ = db.save_setting("runtime_config", &cfg_json);
+                            }
+                            db.record_audit(actor, "config_change", "runtime_config", &detail);
                         }
                         (200, serde_json::json!({"status": "ok", "changed": changed, "config": cfg}).to_string())
                     }
@@ -614,8 +628,26 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
 
                 // Expect: {"label": "Deauth_Flood", "features": [...]}
                 if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&body_str) {
-                    let label = payload["label"].as_str().unwrap_or("Unknown");
-                    let features = payload.get("features")
+                    let label = payload["label"].as_str().unwrap_or("");
+                    let valid_label = !label.is_empty()
+                        && label.len() <= 40
+                        && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+                    let features_val = payload.get("features");
+                    let valid_features = match features_val {
+                        None => true,
+                        Some(v) => match v.as_array() {
+                            Some(arr) if arr.is_empty() => true,
+                            Some(arr) if arr.len() == 120 => arr.iter().all(|x| x.as_f64().is_some_and(f64::is_finite)),
+                            _ => false,
+                        },
+                    };
+                    if !valid_label {
+                        return ApiResponse::json(400, r#"{"error":"label must be 1-40 ASCII alphanumeric or '_' characters"}"#.to_string());
+                    }
+                    if !valid_features {
+                        return ApiResponse::json(400, r#"{"error":"features must be empty or an array of 120 finite numbers"}"#.to_string());
+                    }
+                    let features = features_val
                         .map(|f| f.to_string())
                         .unwrap_or_else(|| "[]".to_string());
 
@@ -772,6 +804,214 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                 }
             }
         }
+        "/api/whitelist/remove" => {
+            if method != "POST" {
+                (405, "{\"error\":\"POST required\"}".to_string())
+            } else if let Ok(payload) = serde_json::from_str::<serde_json::Value>(body) {
+                let ssid = payload["ssid"].as_str().unwrap_or("");
+                let bssid_norm = normalize_mac(payload["bssid"].as_str().unwrap_or(""));
+                let bssid = bssid_norm.as_deref().unwrap_or("");
+                if ssid.is_empty() || bssid.is_empty() {
+                    (400, "{\"error\":\"ssid and a valid bssid required\"}".to_string())
+                } else {
+                    let guard = crate::detect::whitelist::SHARED_WHITELIST.lock().unwrap();
+                    if let Some(ref wl) = *guard {
+                        let removed = wl.lock().unwrap().remove_trusted(ssid, bssid);
+                        if removed {
+                            database.lock().unwrap().record_audit(actor, "whitelist_remove", bssid, ssid);
+                            (200, serde_json::json!({"status": "removed", "ssid": ssid, "bssid": bssid}).to_string())
+                        } else {
+                            (404, "{\"error\":\"entry not found in whitelist\"}".to_string())
+                        }
+                    } else {
+                        (500, "{\"error\":\"whitelist not initialized\"}".to_string())
+                    }
+                }
+            } else {
+                (400, "{\"error\":\"invalid JSON\"}".to_string())
+            }
+        }
+        "/api/whitelist/infra" => {
+            let guard = crate::detect::whitelist::SHARED_WHITELIST.lock().unwrap();
+            if let Some(ref wl) = *guard {
+                let rules = wl.lock().unwrap().get_infra_rules();
+                (200, serde_json::to_string(&rules).unwrap_or_else(|_| "[]".into()))
+            } else {
+                (200, "[]".to_string())
+            }
+        }
+        "/api/data/summary" => {
+            let db = database.lock().unwrap();
+            let summary = db.data_summary();
+            (200, summary.to_string())
+        }
+        "/api/data/reset" => {
+            if method != "POST" {
+                (405, "{\"error\":\"POST required\"}".to_string())
+            } else if std::env::var("WIDPS_FORENSIC_IMMUTABLE").as_deref() == Ok("1") {
+                (403, "{\"error\":\"data reset disabled under WIDPS_FORENSIC_IMMUTABLE=1; use /api/v1/alerts/archive\"}".to_string())
+            } else {
+                let payload = serde_json::from_str::<serde_json::Value>(body).unwrap_or_default();
+                if payload["confirm"] != "RESET" {
+                    (400, "{\"error\":\"confirmation required: send {\\\"confirm\\\":\\\"RESET\\\"}\"}".to_string())
+                } else {
+                    let cleared = {
+                        let db = database.lock().unwrap();
+                        db.reset_capture_data(actor)
+                    };
+                    match cleared {
+                        Ok(counts) => {
+                            ap_store.lock().unwrap().clear();
+                            client_tracker.lock().unwrap().clear();
+                            threat_scorer.lock().unwrap().clear();
+                            traffic_history.lock().unwrap().clear();
+                            let _ = std::fs::remove_file(crate::store::alert::alerts_jsonl_path());
+                            let _ = std::fs::write("widps_networks.json", "[]");
+                            (200, serde_json::json!({"status": "reset", "cleared": counts}).to_string())
+                        }
+                        Err(e) => (500, serde_json::json!({"error": "reset failed", "detail": e}).to_string()),
+                    }
+                }
+            }
+        }
+        "/api/interfaces" => {
+            let ifaces = crate::capture::channel_hopper::list_wireless_interfaces();
+            (200, serde_json::json!({
+                "active_interface": runtime.interface_name(),
+                "interfaces": ifaces,
+            }).to_string())
+        }
+        "/api/webhook" => {
+            if method == "POST" {
+                let Ok(payload) = serde_json::from_str::<serde_json::Value>(body) else {
+                    return ApiResponse::json(400, "{\"error\":\"invalid JSON\"}".to_string());
+                };
+                let mut cur = webhook_config.lock().unwrap().clone();
+                if let Some(en) = payload["enabled"].as_bool() {
+                    cur.enabled = en;
+                }
+                if let Some(url_str) = payload["url"].as_str() {
+                    match crate::api::webhook::validate_webhook_url(url_str) {
+                        Ok(u) => cur.url = u,
+                        Err(e) => return ApiResponse::json(400, serde_json::json!({"error": e}).to_string()),
+                    }
+                }
+                if let Some(sev) = payload["min_severity"].as_str() {
+                    if !matches!(sev, "Critical" | "High" | "Medium") {
+                        return ApiResponse::json(400, "{\"error\":\"min_severity must be Critical, High, or Medium\"}".to_string());
+                    }
+                    cur.min_severity = sev.to_string();
+                }
+                if payload["clear_secret"].as_bool() == Some(true) {
+                    cur.secret.clear();
+                } else if let Some(sec) = payload["secret"].as_str() {
+                    if !sec.is_empty() {
+                        if sec.len() > 256 {
+                            return ApiResponse::json(400, "{\"error\":\"secret must be <= 256 bytes\"}".to_string());
+                        }
+                        cur.secret = sec.to_string();
+                    }
+                }
+                if cur.enabled && cur.url.is_empty() {
+                    return ApiResponse::json(400, "{\"error\":\"webhook URL is required when enabled\"}".to_string());
+                }
+                *webhook_config.lock().unwrap() = cur.clone();
+                let db = database.lock().unwrap();
+                if let Ok(json_cfg) = serde_json::to_string(&cur) {
+                    let _ = db.save_setting("webhook_config", &json_cfg);
+                }
+                db.record_audit(actor, "webhook_config", &cur.url, &format!("enabled={} min_sev={}", cur.enabled, cur.min_severity));
+                (200, serde_json::to_string(&cur.to_public()).unwrap_or_else(|_| "{}".into()))
+            } else {
+                let pub_view = webhook_config.lock().unwrap().to_public();
+                (200, serde_json::to_string(&pub_view).unwrap_or_else(|_| "{}".into()))
+            }
+        }
+        "/api/webhook/test" => {
+            if method != "POST" {
+                (405, "{\"error\":\"POST required\"}".to_string())
+            } else {
+                let cfg = webhook_config.lock().unwrap().clone();
+                if cfg.url.is_empty() {
+                    (400, "{\"error\":\"save a webhook URL first\"}".to_string())
+                } else {
+                    let ev = crate::api::webhook::WebhookEvent {
+                        event: "widps.webhook_test",
+                        timestamp: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                        detector: "webhook_test".to_string(),
+                        severity: "Medium".to_string(),
+                        title: "WIDPS Webhook Connectivity Test".to_string(),
+                        detail: format!("Test event triggered by {}", actor),
+                        bssid: None,
+                    };
+                    match crate::api::webhook::deliver_once(&cfg, &ev) {
+                        Ok(()) => (200, "{\"status\":\"sent\"}".to_string()),
+                        Err(e) => (502, serde_json::json!({"error": "webhook delivery failed", "detail": e}).to_string()),
+                    }
+                }
+            }
+        }
+        "/api/users" => {
+            if method == "POST" {
+                let Ok(payload) = serde_json::from_str::<serde_json::Value>(body) else {
+                    return ApiResponse::json(400, "{\"error\":\"invalid JSON\"}".to_string());
+                };
+                let username = payload["username"].as_str().unwrap_or("");
+                let password = payload["password"].as_str().unwrap_or("");
+                let Some(role) = crate::api::auth::Role::parse(payload["role"].as_str().unwrap_or("viewer")) else {
+                    return ApiResponse::json(400, "{\"error\":\"role must be admin or viewer\"}".to_string());
+                };
+                let db = database.lock().unwrap();
+                let now = chrono::Utc::now().timestamp();
+                match crate::api::auth::create_user_by(&db, actor, username, password, role, now) {
+                    Ok(()) => (201, serde_json::json!({"status": "created", "username": username, "role": role.as_str()}).to_string()),
+                    Err(e) => (400, serde_json::json!({"error": e}).to_string()),
+                }
+            } else {
+                let db = database.lock().unwrap();
+                let now = chrono::Utc::now().timestamp();
+                let list = crate::api::auth::list_users_detailed(&db, now);
+                (200, serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()))
+            }
+        }
+        _ if url_path.starts_with("/api/users/") && url_path.ends_with("/status") => {
+            if method != "POST" {
+                (405, "{\"error\":\"POST required\"}".to_string())
+            } else {
+                let target = url_path.trim_start_matches("/api/users/").trim_end_matches("/status");
+                let self_user = actor.split('@').next().unwrap_or("");
+                let Ok(payload) = serde_json::from_str::<serde_json::Value>(body) else {
+                    return ApiResponse::json(400, "{\"error\":\"invalid JSON\"}".to_string());
+                };
+                let Some(disabled) = payload["disabled"].as_bool() else {
+                    return ApiResponse::json(400, "{\"error\":\"disabled boolean required\"}".to_string());
+                };
+                if disabled && target == self_user {
+                    return ApiResponse::json(400, "{\"error\":\"cannot disable your own active admin account\"}".to_string());
+                }
+                let db = database.lock().unwrap();
+                match crate::api::auth::set_disabled_by(&db, actor, target, disabled) {
+                    Ok(()) => (200, serde_json::json!({"status": if disabled { "disabled" } else { "enabled" }, "username": target}).to_string()),
+                    Err(e) => (404, serde_json::json!({"error": e}).to_string()),
+                }
+            }
+        }
+        _ if url_path.starts_with("/api/users/") && url_path.ends_with("/password") => {
+            if method != "POST" {
+                (405, "{\"error\":\"POST required\"}".to_string())
+            } else {
+                let target = url_path.trim_start_matches("/api/users/").trim_end_matches("/password");
+                let Ok(payload) = serde_json::from_str::<serde_json::Value>(body) else {
+                    return ApiResponse::json(400, "{\"error\":\"invalid JSON\"}".to_string());
+                };
+                let pw = payload["password"].as_str().unwrap_or("");
+                let db = database.lock().unwrap();
+                match crate::api::auth::set_password_by(&db, actor, target, pw) {
+                    Ok(()) => (200, serde_json::json!({"status": "password_updated", "username": target}).to_string()),
+                    Err(e) => (400, serde_json::json!({"error": e}).to_string()),
+                }
+            }
+        }
         _ => (404, "{\"error\":\"not found\"}".to_string()),
     };
     ApiResponse::json(status, body)
@@ -797,13 +1037,18 @@ pub fn normalize_mac(s: &str) -> Option<String> {
     ok.then(|| s.trim().to_ascii_uppercase())
 }
 
-fn alerts_from_jsonl() -> String {
-    let contents = fs::read_to_string(crate::store::alert::alerts_jsonl_path()).unwrap_or_default();
-    let lines: Vec<&str> = contents.lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect();
-    let recent = if lines.len() > 200 { &lines[lines.len() - 200..] } else { &lines[..] };
-    format!("[{}]", recent.join(","))
+fn read_log_tail(path: &str, max_bytes: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else { return String::new() };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = len.saturating_sub(max_bytes);
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    let _ = f.read_to_end(&mut buf);
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    if start > 0 { text.split_once('\n').map(|(_, rest)| rest.to_string()).unwrap_or_default() } else { text }
 }
 
 #[cfg(test)]

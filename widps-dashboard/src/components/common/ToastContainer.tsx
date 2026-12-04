@@ -23,7 +23,7 @@ interface ToastContainerProps {
 
 export default function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
   return (
-    <div className="fixed bottom-6 right-6 z-50 flex flex-col gap-3 w-[360px]" data-hide-print>
+    <div className="fixed bottom-4 right-4 left-4 sm:left-auto sm:bottom-6 sm:right-6 z-50 flex flex-col gap-3 sm:w-[360px]" data-hide-print>
       <AnimatePresence>
         {toasts.map((toast) => {
           const Icon = ICONS[toast.type];

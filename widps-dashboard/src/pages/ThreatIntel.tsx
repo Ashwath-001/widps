@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react';
 import { Shield, Eye, Ban, RotateCcw, Download, Search } from 'lucide-react';
 import Card from '../components/common/Card';
 import Select from '../components/common/Select';
-import { useToastContext } from '../hooks/ToastContext';
+import { useToastContext } from '../hooks/useToastContext';
+import { useSession } from '../components/auth/SessionContext';
 
 interface DeviceEnrichment {
   vendor: string;
@@ -83,6 +84,8 @@ export default function ThreatIntel() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const toast = useToastContext();
+  const { session } = useSession() ?? {};
+  const isAdmin = session?.role === 'admin';
 
   useEffect(() => {
     let cancelled = false;
@@ -109,7 +112,7 @@ export default function ThreatIntel() {
   };
 
   const exportFeed = () => {
-    window.open('/api/intel/feed', '_blank');
+    window.open('/api/intel/feed', '_blank', 'noopener,noreferrer');
     toast.show('STIX feed exported', 'success');
   };
 
@@ -319,24 +322,30 @@ export default function ThreatIntel() {
 
                   {/* Admin actions */}
                   <div className="flex items-center gap-2 pt-2 border-t border-[var(--color-border-soft)] flex-wrap">
-                    <button
-                      onClick={(e) => { e.stopPropagation(); adminAction(d.mac, 'whitelist'); }}
-                      className="h-[26px] px-2.5 rounded text-[10px] font-medium border border-green-500/30 text-green-400 hover:bg-green-500/10 flex items-center gap-1 transition-colors"
-                    >
-                      <Eye size={10} /> Trust
-                    </button>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); adminAction(d.mac, 'blacklist'); }}
-                      className="h-[26px] px-2.5 rounded text-[10px] font-medium border border-red-500/30 text-red-400 hover:bg-red-500/10 flex items-center gap-1 transition-colors"
-                    >
-                      <Ban size={10} /> Blacklist
-                    </button>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); adminAction(d.mac, 'reset'); }}
-                      className="h-[26px] px-2.5 rounded text-[10px] font-medium border border-[var(--color-border)] text-[var(--color-text-muted)] hover:bg-[var(--color-card)] flex items-center gap-1 transition-colors"
-                    >
-                      <RotateCcw size={10} /> Reset
-                    </button>
+                    {isAdmin ? (
+                      <>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); adminAction(d.mac, 'whitelist'); }}
+                          className="h-[26px] px-2.5 rounded text-[10px] font-medium border border-green-500/30 text-green-400 hover:bg-green-500/10 flex items-center gap-1 transition-colors"
+                        >
+                          <Eye size={10} /> Trust
+                        </button>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); adminAction(d.mac, 'blacklist'); }}
+                          className="h-[26px] px-2.5 rounded text-[10px] font-medium border border-red-500/30 text-red-400 hover:bg-red-500/10 flex items-center gap-1 transition-colors"
+                        >
+                          <Ban size={10} /> Blacklist
+                        </button>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); adminAction(d.mac, 'reset'); }}
+                          className="h-[26px] px-2.5 rounded text-[10px] font-medium border border-[var(--color-border)] text-[var(--color-text-muted)] hover:bg-[var(--color-card)] flex items-center gap-1 transition-colors"
+                        >
+                          <RotateCcw size={10} /> Reset
+                        </button>
+                      </>
+                    ) : (
+                      <span className="text-[10px] text-[var(--color-text-muted)]">Admin role required for trust/blacklist actions</span>
+                    )}
                     {d.admin_action && (
                       <span className="text-[9px] text-[var(--color-text-muted)] ml-auto">
                         Last action: {d.admin_action.action} ({d.admin_action.timestamp})

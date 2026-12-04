@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 
 type Theme = 'dark' | 'light';
+const THEME_EVENT = 'widps:themechange';
 
 function getStoredTheme(): Theme {
   const stored = localStorage.getItem('widps_theme');
@@ -21,8 +22,17 @@ export function useTheme(): [Theme, () => void] {
     localStorage.setItem('widps_theme', theme);
   }, [theme]);
 
+  useEffect(() => {
+    const sync = () => setTheme(getStoredTheme());
+    window.addEventListener(THEME_EVENT, sync);
+    return () => window.removeEventListener(THEME_EVENT, sync);
+  }, []);
+
   const toggle = useCallback(() => {
-    setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
+    const next: Theme = getStoredTheme() === 'dark' ? 'light' : 'dark';
+    localStorage.setItem('widps_theme', next);
+    setTheme(next);
+    window.dispatchEvent(new Event(THEME_EVENT));
   }, []);
 
   return [theme, toggle];

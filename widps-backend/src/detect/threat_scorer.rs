@@ -54,6 +54,8 @@ fn source_weight_multiplier(source: &str) -> f32 {
     match source {
         "ML-ONNX" => 1.8,               // ML has high confidence
         "deauth_detector" => 1.4,        // direct attack indicator
+        "eapol_detector" => 1.9,         // KRACK / PMKID 4-way handshake attack
+        "rssi_spoof" => 1.5,             // sudden physical RSSI jump on same BSSID
         "rogue_ap" => 1.6,               // dangerous
         "karma_detector" => 1.3,         // active attack
         "fingerprint" => 2.0,            // hardware-level evidence
@@ -66,6 +68,19 @@ fn source_weight_multiplier(source: &str) -> f32 {
         "honeypot" => 2.5,              // definitive attacker proof
         "cert_mismatch" => 2.2,          // evil twin confirmed
         _ => 1.0,
+    }
+}
+
+pub fn tactic_for_vector(vector: &str) -> &'static str {
+    match vector {
+        "deauth_detector" | "auth_flood" | "beacon_flood" => "T1498 • RF Availability DoS",
+        "rogue_ap" | "karma_detector" | "fingerprint" | "cert_mismatch" => "T1557 • Adversary-in-the-Middle / Evil Twin",
+        "eapol_detector" => "T1557.002 • Handshake Hijack / KRACK Replay",
+        "sequence_anomaly" | "rssi_spoof" => "T1036 • MAC / Physical Layer Masquerading",
+        "probe_flood" => "T1595 • Active Wireless Reconnaissance",
+        "honeypot" => "T1583 • Attacker Deception Confirmed",
+        "ML-ONNX" | "isolation_forest" | "behavioral_profiler" => "T1499 • AI Behavioral / Zero-Day Anomaly",
+        _ => "T1200 • 802.11 Wireless Anomaly",
     }
 }
 
@@ -93,6 +108,7 @@ pub struct ThreatProfile {
     pub correlation_active: bool,
     pub distinct_sources: Vec<String>,
     pub attack_vector: String,
+    pub attack_tactic: String,
 }
 
 struct InternalProfile {
@@ -100,6 +116,7 @@ struct InternalProfile {
     ssid: Option<String>,
     score: f32,
     evidence: Vec<EvidenceEntry>,
+    #[allow(dead_code)]
     first_seen: Instant,
     last_update: Instant,
     last_decay: Instant,
@@ -107,6 +124,7 @@ struct InternalProfile {
     first_seen_str: String,
     // Correlation tracking
     recent_sources: Vec<(String, Instant)>,
+    rssi_baseline: Option<(f32, Instant, u32)>, // (ema_rssi, last_seen, samples)
 }
 
 impl InternalProfile {
@@ -172,6 +190,7 @@ impl ThreatScorer {
             alert_count: 0,
             first_seen_str: now_str.clone(),
             recent_sources: Vec::new(),
+            rssi_baseline: None,
         });
 
         if ssid.is_some() && profile.ssid.is_none() {
@@ -300,8 +319,14 @@ impl ThreatScorer {
         );
     }
 
+    #[allow(dead_code)]
     pub fn get_score(&self, bssid: &str) -> f32 {
         self.profiles.get(bssid).map(|p| p.score).unwrap_or(0.0)
+    }
+
+    /// Remove all tracked devices from threat scoring (e.g., on full capture reset).
+    pub fn clear(&mut self) {
+        self.profiles.clear();
     }
 
     /// Remove a device from threat tracking (e.g., when whitelisted).

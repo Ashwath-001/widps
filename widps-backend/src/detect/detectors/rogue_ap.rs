@@ -21,6 +21,7 @@ impl RogueApDetector {
         Self { seen: HashMap::new() }
     }
 
+    /// Returns `true` if a Rogue AP / Evil Twin alert was fired for `bssid`.
     pub fn process(
         &mut self,
         ssid: &str,
@@ -30,9 +31,9 @@ impl RogueApDetector {
         security: &str,
         oui_db: &OuiDb,
         whitelist: &Whitelist,
-    ) {
+    ) -> bool {
         if ssid.is_empty() || ssid == "<hidden>" {
-            return;
+            return false;
         }
 
         let vendor = oui_db.lookup(bssid);
@@ -48,11 +49,17 @@ impl RogueApDetector {
         let is_new = !bssid_map.contains_key(bssid);
         bssid_map.insert(bssid.to_string(), record.clone());
 
-        if !is_new || bssid_map.len() <= 1 {
-            return;
+        if !is_new {
+            return false;
         }
-        if whitelist.is_trusted(ssid, bssid) {
-            return;
+
+        if whitelist.is_trusted_with_security(ssid, bssid, security) {
+            return false;
+        }
+
+        let known_ssid_untrusted = whitelist.has_entries_for(ssid);
+        if bssid_map.len() <= 1 && !known_ssid_untrusted {
+            return false;
         }
 
         let fmt = |r: &ApRecord| {
@@ -69,6 +76,7 @@ impl RogueApDetector {
 
         let mut lines = vec![fmt(&record)];
         let mut security_mismatch = false;
+        let mut downgrade_detected = false;
         for (other_bssid, other) in bssid_map.iter() {
             if other_bssid == bssid {
                 continue;
@@ -76,20 +84,37 @@ impl RogueApDetector {
             lines.push(fmt(other));
             if other.security != record.security {
                 security_mismatch = true;
+                if (other.security.contains("SAE") || other.security.contains("pmf=Req"))
+                    && (!record.security.contains("SAE") && !record.security.contains("pmf=Req"))
+                {
+                    downgrade_detected = true;
+                }
             }
         }
 
-        let vendor_suspicious = whitelist.has_entries_for(ssid) && !whitelist.is_trusted(ssid, bssid);
-        let severity = if security_mismatch { Severity::Critical } else { Severity::High };
+        let severity = if security_mismatch || known_ssid_untrusted {
+            Severity::Critical
+        } else {
+            Severity::High
+        };
 
         let mut detail = lines.join("\n");
-        if security_mismatch {
+        if downgrade_detected {
+            detail.push_str("\n>> WPA3 / 802.11w PMF downgrade detected between BSSIDs.");
+        } else if security_mismatch {
             detail.push_str("\n>> Security (cipher/AKM) differs between BSSIDs - strong Evil Twin indicator.");
         }
-        if vendor_suspicious {
-            detail.push_str("\n>> This SSID has whitelist entries, but this BSSID is not one of them.");
+        if known_ssid_untrusted {
+            detail.push_str("\n>> This SSID has trusted infrastructure/whitelist rules, and this BSSID or its security profile does not match.");
         }
 
-        alert::fire_from("rogue_ap", Some(&*bssid), severity, "Possible Rogue AP / Evil Twin", &detail);
+        alert::fire_from(
+            "rogue_ap",
+            Some(bssid),
+            severity,
+            "Possible Rogue AP / Evil Twin",
+            &detail,
+        );
+        true
     }
 }

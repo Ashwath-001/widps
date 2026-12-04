@@ -43,6 +43,7 @@ struct SsidProbeRecord {
     first_seen_instant: Option<Instant>,
 }
 
+#[allow(dead_code)]
 impl UnservedSsidTracker {
     fn new() -> Self {
         let mut static_ssids = HashSet::new();
@@ -117,6 +118,7 @@ impl UnservedSsidTracker {
 }
 
 // Correlation Evidence — the core value of the honeypot
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize)]
 pub enum ConfirmationType {
     /// Device operating a suspected rogue AP connected to our honeypot
@@ -192,6 +194,7 @@ pub struct HoneypotMonitor {
     dns_log_pos: u64,
 }
 
+#[allow(dead_code)]
 impl HoneypotMonitor {
     pub fn new() -> Self {
         let _ = fs::create_dir_all(FORENSIC_REPORT_DIR);

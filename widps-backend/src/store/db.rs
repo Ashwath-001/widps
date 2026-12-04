@@ -112,7 +112,12 @@ impl Database {
                 last_id INTEGER NOT NULL,
                 updated_at TEXT NOT NULL
             );
-        ").expect("Failed to create audit tables");
+            CREATE TABLE IF NOT EXISTS sensor_settings (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+        ").expect("Failed to create audit and settings tables");
         // Migration: add shap_explanations table if not already created above (handled by CREATE TABLE IF NOT...
 
         crate::api::auth::migrate(&conn);
@@ -293,6 +298,7 @@ impl Database {
         );
     }
 
+    #[allow(dead_code)]
     pub fn get_unretrained_samples(&self) -> Vec<ConfirmedSampleRow> {
         let mut stmt = self.conn.prepare(
             "SELECT id, timestamp, label, features FROM confirmed_samples WHERE used_in_retrain = 0"
@@ -308,6 +314,7 @@ impl Database {
         }).unwrap().filter_map(|r| r.ok()).collect()
     }
 
+    #[allow(dead_code)]
     pub fn mark_samples_retrained(&self, ids: &[i64]) {
         for id in ids {
             let _ = self.conn.execute(
@@ -345,6 +352,7 @@ impl Database {
         }).unwrap().filter_map(|r| r.ok()).collect()
     }
 
+    #[allow(dead_code)]
     pub fn acknowledge_alert(&self, alert_id: i64) -> bool {
         let affected = self.conn.execute(
             "UPDATE alerts SET acknowledged = 1 WHERE id = ?1",
@@ -430,6 +438,7 @@ impl Database {
         .unwrap_or_default()
     }
 
+    #[allow(dead_code)]
     pub fn get_alert_count(&self) -> u32 {
         self.conn.query_row("SELECT COUNT(*) FROM alerts", [], |row| row.get(0)).unwrap_or(0)
     }
@@ -521,6 +530,76 @@ impl Database {
         (r.chained, r.valid, r.broken)
     }
 
+    pub fn save_setting(&self, key: &str, value_json: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO sensor_settings (key, value_json, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+                params![key, value_json, now_ts()],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn load_setting(&self, key: &str) -> Option<String> {
+        self.conn
+            .query_row("SELECT value_json FROM sensor_settings WHERE key = ?1", params![key], |r| r.get(0))
+            .optional()
+            .unwrap_or(None)
+    }
+
+    /// Counts stored rows across operational tables for Settings / diagnostics.
+    pub fn data_summary(&self) -> serde_json::Value {
+        let count = |table: &str, where_clause: &str| -> u32 {
+            let sql = if where_clause.is_empty() {
+                format!("SELECT COUNT(*) FROM {}", table)
+            } else {
+                format!("SELECT COUNT(*) FROM {} WHERE {}", table, where_clause)
+            };
+            self.conn.query_row(&sql, [], |r| r.get(0)).unwrap_or(0)
+        };
+        serde_json::json!({
+            "active_alerts": count("alerts", "archived = 0"),
+            "total_alerts": count("alerts", ""),
+            "networks": count("networks", ""),
+            "ml_predictions": count("ml_predictions", ""),
+            "shap_explanations": count("shap_explanations", ""),
+            "confirmed_samples": count("confirmed_samples", ""),
+            "audit_log": count("audit_log", ""),
+        })
+    }
+
+    /// Wipes captured telemetry tables for a fresh capture session while preserving users, sessions, and audit chain.
+    pub fn reset_capture_data(&self, actor: &str) -> Result<serde_json::Value, String> {
+        self.immediate(|c| {
+            let alerts = c.execute("DELETE FROM alerts", [])?;
+            let networks = c.execute("DELETE FROM networks", [])?;
+            let ml = c.execute("DELETE FROM ml_predictions", [])?;
+            let shap = c.execute("DELETE FROM shap_explanations", [])?;
+            let samples = c.execute("DELETE FROM confirmed_samples", [])?;
+            let _ = c.execute("DELETE FROM chain_anchor WHERE chain = 'alerts'", []);
+            let _ = c.execute(
+                "DELETE FROM sqlite_sequence WHERE name IN ('alerts','ml_predictions','shap_explanations','confirmed_samples')",
+                [],
+            );
+            append_audit(
+                c,
+                actor,
+                "data_reset",
+                "capture_tables",
+                &format!("cleared alerts={}, networks={}, ml={}, shap={}, samples={}", alerts, networks, ml, shap, samples),
+            )?;
+            Ok(serde_json::json!({
+                "alerts": alerts,
+                "networks": networks,
+                "ml_predictions": ml,
+                "shap_explanations": shap,
+                "confirmed_samples": samples,
+            }))
+        })
+        .map_err(|e| e.to_string())
+    }
+
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -552,6 +631,7 @@ pub struct ShapRow {
     pub shap_values: String,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ConfirmedSampleRow {
     pub id: i64,

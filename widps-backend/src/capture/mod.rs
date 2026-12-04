@@ -4,7 +4,6 @@ pub mod frame;
 pub mod ie_parser;
 pub mod packet_stats;
 pub mod radiotap;
-#[allow(dead_code)] // offline pcap helpers for replay tests; not wired yet
 pub mod replay;
 
 use crate::api::legacy::{CaptureMode, RuntimeState};
@@ -14,7 +13,8 @@ use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// BPF filter keeping only 802.11 management frames.
+/// BPF filter keeping 802.11 management frames and EAPOL (0x888e) 4-way handshake frames.
+const CAPTURE_BPF_FILTER: &str = "type mgt or (type data and ether proto 0x888e)";
 const MANAGEMENT_ONLY_FILTER: &str = "type mgt";
 /// Frames buffered between the capture thread and the processing thread (~1-2 MB of management frames).
 pub const FRAME_QUEUE_CAPACITY: usize = 4096;
@@ -31,10 +31,10 @@ pub fn open_monitor(iface: &str) -> Option<Capture<Active>> {
     match Capture::from_device(iface) {
         Ok(builder) => match builder.immediate_mode(true).open() {
             Ok(mut cap) => {
-                // Drop data and control frames in the kernel. The parser also
-                // rejects them, so a failed filter only costs CPU.
-                if let Err(e) = cap.filter(MANAGEMENT_ONLY_FILTER, true) {
-                    eprintln!("[capture] Could not apply BPF filter '{}': {} (continuing unfiltered)", MANAGEMENT_ONLY_FILTER, e);
+                if cap.filter(CAPTURE_BPF_FILTER, true).is_err() {
+                    if let Err(e) = cap.filter(MANAGEMENT_ONLY_FILTER, true) {
+                        eprintln!("[capture] Could not apply BPF filter '{}': {} (continuing unfiltered)", MANAGEMENT_ONLY_FILTER, e);
+                    }
                 }
                 Some(cap)
             }

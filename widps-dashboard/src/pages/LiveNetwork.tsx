@@ -3,8 +3,25 @@ import { Search, X, SignalHigh, Radio, Shield, Wifi } from 'lucide-react';
 import Card from '../components/common/Card';
 import StatusBadge from '../components/common/StatusBadge';
 import { useScannedNetworks } from '../hooks/useLiveData';
+import { useToastContext } from '../hooks/useToastContext';
+import { useSession } from '../components/auth/SessionContext';
 import type { AccessPoint } from '../types';
 import { downloadCsv } from '../lib/csv';
+
+function CategoryBadge({ category }: { category?: string }) {
+  const map: Record<string, { label: string; cls: string }> = {
+    AuthorizedInfra: { label: 'Authorized', cls: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' },
+    PersonalHotspot: { label: 'Hotspot', cls: 'bg-sky-500/10 text-sky-400 border-sky-500/30' },
+    ObservedAp: { label: 'Observed', cls: 'bg-slate-500/10 text-[var(--color-text-secondary)] border-[var(--color-border)]' },
+    RogueThreat: { label: 'Rogue Threat', cls: 'bg-red-500/15 text-red-400 border-red-500/40' },
+  };
+  const cfg = map[category || 'ObservedAp'] ?? map.ObservedAp;
+  return (
+    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium border ${cfg.cls}`}>
+      {cfg.label}
+    </span>
+  );
+}
 
 function rssiBars(rssi: number) {
   const strength = Math.max(0, Math.min(4, Math.round((rssi + 90) / 15)));
@@ -47,6 +64,9 @@ function RssiSparkline({ history }: { history?: number[] }) {
 
 export default function LiveNetwork() {
   const accessPoints = useScannedNetworks();
+  const toast = useToastContext();
+  const { session } = useSession() ?? {};
+  const isAdmin = session?.role === 'admin';
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<AccessPoint | null>(null);
 
@@ -113,6 +133,7 @@ export default function LiveNetwork() {
                 <th className="px-4 py-3 font-medium">Signal (RSSI)</th>
                 <th className="px-4 py-3 font-medium">RSSI History</th>
                 <th className="px-4 py-3 font-medium">Vendor</th>
+                <th className="px-4 py-3 font-medium">Category</th>
                 <th className="px-4 py-3 font-medium">Encryption</th>
                 <th className="px-4 py-3 font-medium">Status</th>
                 <th className="px-4 py-3 font-medium text-right">Last Seen</th>
@@ -148,6 +169,9 @@ export default function LiveNetwork() {
                     <RssiSparkline history={ap.rssiHistory} />
                   </td>
                   <td className="px-4 py-3 text-[var(--color-text-secondary)] text-xs">{ap.vendor || 'Unknown'}</td>
+                  <td className="px-4 py-3">
+                    <CategoryBadge category={ap.category} />
+                  </td>
                   <td className="px-4 py-3 text-xs text-[var(--color-text-secondary)]">{ap.encryption || 'OPEN'}</td>
                   <td className="px-4 py-3">
                     <StatusBadge status={ap.status || 'Normal'} />
@@ -198,28 +222,56 @@ export default function LiveNetwork() {
 
             {/* Actions */}
             <div className="mt-6 pt-4 border-t border-[var(--color-border-soft)] space-y-2">
-              <p className="text-[10px] text-[var(--color-text-muted)] uppercase mb-2">Actions</p>
+              <p className="text-[11px] font-medium text-[var(--color-text-secondary)] uppercase mb-2">
+                Actions {!isAdmin && '(Admin role required)'}
+              </p>
               <button
-                onClick={() => {
-                  fetch('/api/whitelist', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ ssid: selected.ssid, bssid: selected.bssid }),
-                  }).then(r => { if (r.ok) setSelected(null); });
+                type="button"
+                disabled={!isAdmin}
+                onClick={async () => {
+                  try {
+                    const r = await fetch('/api/whitelist', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ ssid: selected.ssid || '<hidden>', bssid: selected.bssid }),
+                    });
+                    const body = await r.json().catch(() => ({}));
+                    if (!r.ok) {
+                      toast.show(`Whitelist failed: ${body?.error?.message || body?.error || `HTTP ${r.status}`}`, 'error');
+                      return;
+                    }
+                    toast.show(body.status === 'already_trusted' ? 'AP is already whitelisted' : `Trusted AP added: ${selected.bssid}`, 'success');
+                    setSelected(null);
+                  } catch {
+                    toast.show('Sensor unreachable', 'error');
+                  }
                 }}
-                className="w-full h-[32px] rounded-lg text-xs font-medium border border-green-500/30 text-green-400 hover:bg-green-500/10 flex items-center justify-center gap-2 transition-colors"
+                className="w-full h-[34px] rounded-lg text-xs font-medium border border-green-500/35 text-green-400 hover:bg-green-500/10 flex items-center justify-center gap-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               >
                 <Shield size={12} /> Mark as Trusted (Whitelist)
               </button>
               <button
-                onClick={() => {
-                  fetch(`/api/intel/${selected.bssid.replace(/:/g, '-')}/blacklist`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ reason: 'Blacklisted from Network panel' }),
-                  }).then(r => { if (r.ok) setSelected(null); });
+                type="button"
+                disabled={!isAdmin}
+                onClick={async () => {
+                  try {
+                    const r = await fetch(`/api/intel/${selected.bssid.replace(/:/g, '-')}/blacklist`, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ reason: 'Blacklisted from Network panel' }),
+                    });
+                    const body = await r.json().catch(() => ({}));
+                    if (!r.ok) {
+                      toast.show(`Blacklist failed: ${body?.error?.message || body?.error || `HTTP ${r.status}`}`, 'error');
+                      return;
+                    }
+                    toast.show(`Device blacklisted: ${selected.bssid}`, 'warning');
+                    setSelected(null);
+                  } catch {
+                    toast.show('Sensor unreachable', 'error');
+                  }
                 }}
-                className="w-full h-[32px] rounded-lg text-xs font-medium border border-red-500/30 text-red-400 hover:bg-red-500/10 flex items-center justify-center gap-2 transition-colors"
+                className="w-full h-[34px] rounded-lg text-xs font-medium border border-red-500/35 text-red-400 hover:bg-red-500/10 flex items-center justify-center gap-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               >
                 <X size={12} /> Mark as Threat (Blacklist)
               </button>

@@ -87,6 +87,42 @@ async function fetchApi<T>(endpoint: string): Promise<T | null> {
 }
 
 
+export function triggerCriticalAudioAlarm(): void {
+  try {
+    const audio = new Audio('/alert.mp3');
+    audio.volume = 0.75;
+    audio.play().catch(() => playSynthBeep());
+  } catch {
+    playSynthBeep();
+  }
+}
+
+function playSynthBeep(): void {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof window.AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    [880, 1174.66].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + i * 0.14);
+      gain.gain.setValueAtTime(0.14, now + i * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.14 + 0.12);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.14);
+      osc.stop(now + i * 0.14 + 0.13);
+    });
+  } catch { /* ignore audio block */ }
+}
+
+function configuredPollMs(fallbackMs: number): number {
+  const saved = Number(localStorage.getItem('widps_setting_poll_ms') || '');
+  return Number.isFinite(saved) && saved >= 1000 && saved <= 15000 ? saved : fallbackMs;
+}
+
 function useSequentialPoll<T>(
   fetcher: () => Promise<T | null>,
   onData: (data: T) => void,
@@ -95,25 +131,30 @@ function useSequentialPoll<T>(
   const cancelledRef = useRef(false);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const failCountRef = useRef(0);
+  const fetcherRef = useRef(fetcher);
+  const onDataRef = useRef(onData);
+  fetcherRef.current = fetcher;
+  onDataRef.current = onData;
 
   useEffect(() => {
     cancelledRef.current = false;
     failCountRef.current = 0;
 
     const poll = async () => {
-      const data = await fetcher();
+      const data = await fetcherRef.current();
       if (cancelledRef.current) return;
 
       if (data !== null) {
         failCountRef.current = 0;
-        onData(data);
+        onDataRef.current(data);
       } else {
         failCountRef.current++;
       }
 
       if (!cancelledRef.current) {
-        const backoff = Math.min(intervalMs * Math.pow(1.5, failCountRef.current), 30000);
-        const nextDelay = failCountRef.current > 0 ? backoff : intervalMs;
+        const base = configuredPollMs(intervalMs);
+        const backoff = Math.min(base * Math.pow(1.5, failCountRef.current), 30000);
+        const nextDelay = failCountRef.current > 0 ? backoff : base;
         timeoutRef.current = setTimeout(poll, nextDelay);
       }
     };
@@ -133,72 +174,11 @@ export function useScannedNetworks(pollMs = 2000): AccessPoint[] {
   const [networks, setNetworks] = useState<AccessPoint[]>([]);
 
   useSequentialPoll(
-    async () => {
-      const apiNetworks = await fetchApi<AccessPoint[]>('/api/networks');
-      const rawAlerts = await fetchAlerts(200);
-      return { apiNetworks, rawAlerts };
-    },
-    ({ apiNetworks, rawAlerts }) => {
-      const apMap = new Map<string, AccessPoint>();
-
-      if (Array.isArray(apiNetworks)) {
-        for (const ap of apiNetworks) {
-          if (ap && ap.bssid) {
-            apMap.set(ap.bssid.toUpperCase(), ap);
-          }
-        }
-      }
-
-      if (Array.isArray(rawAlerts)) {
-        for (const a of rawAlerts) {
-          if (!a.detail) continue;
-
-          const macMatches = a.detail.match(/([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})/g);
-          if (!macMatches || macMatches.length === 0) continue;
-
-          const bssid = macMatches[0].toUpperCase();
-
-          const ssidMatch = a.detail.match(/SSID[:\s]+['"]?([^'|\n]+)['"]?/i);
-          const ssid = ssidMatch ? ssidMatch[1].trim() : '<hidden>';
-
-          const chMatch = a.detail.match(/CH:\s*(\d+)/i);
-          const channel = chMatch ? parseInt(chMatch[1], 10) : 6;
-
-          const rssiMatch = a.detail.match(/RSSI:\s*(-?\d+)/i);
-          const rssi = rssiMatch ? parseInt(rssiMatch[1], 10) : -75;
-
-          const vendorMatch = a.detail.match(/Vendor:\s*([^|\n]+)/i);
-          const vendor = vendorMatch ? vendorMatch[1].trim() : 'Unknown';
-
-          const secMatch = a.detail.match(/Sec:\s*([^|\n]+)/i);
-          const encryption = secMatch ? secMatch[1].trim() : 'WPA2';
-
-          const existing = apMap.get(bssid);
-          if (!existing) {
-            apMap.set(bssid, {
-              id: `ap-${bssid.replace(/:/g, '')}`,
-              ssid,
-              bssid,
-              channel,
-              rssi,
-              vendor,
-              encryption,
-              beaconIntervalMs: 100,
-              clientCount: 0,
-              status: a.severity === 'Critical' ? 'Malicious' : 'Suspicious',
-              firstSeen: a.time,
-              lastSeen: a.time,
-            });
-          } else if (existing.ssid === '<hidden>' && ssid !== '<hidden>') {
-            existing.ssid = ssid;
-          }
-        }
-      }
-
-      const merged = Array.from(apMap.values());
-      if (merged.length > 0) {
-        setNetworks(merged);
-      }
+    () => fetchApi<AccessPoint[]>('/api/networks'),
+    (apiNetworks) => {
+      if (!Array.isArray(apiNetworks)) return;
+      const clean = apiNetworks.filter((ap) => ap && typeof ap.bssid === 'string' && ap.bssid.length > 0);
+      setNetworks(clean);
     },
     pollMs,
   );
@@ -258,7 +238,7 @@ export function useLiveFeed(): LiveFeedItem[] {
 
       const hasCritical = newAlerts.some((a) => a.severity === 'Critical');
       if (hasCritical && localStorage.getItem('widps_setting_sound_critical') === 'true') {
-        try { new Audio('/alert.mp3').play(); } catch {}
+        triggerCriticalAudioAlarm();
       }
       if (hasCritical && localStorage.getItem('widps_setting_desktop_notif') === 'true' && 'Notification' in window && Notification.permission === 'granted') {
         new Notification('WIDPS Critical Alert', { body: newAlerts[0].title, icon: '/favicon.svg' });

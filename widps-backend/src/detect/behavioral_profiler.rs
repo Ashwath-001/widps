@@ -10,14 +10,15 @@ use std::time::Instant;
 // Configuration
 /// Minimum observations before a profile is considered "established"
 const MIN_OBSERVATIONS: u32 = 20;
-/// New SSIDs threshold: if a device probes this many new SSIDs in one burst, flag it
-const NEW_SSID_BURST_THRESHOLD: usize = 5;
-/// RSSI deviation threshold (dBm) — if signal changes by this much, flag it
-const RSSI_DEVIATION_THRESHOLD: f32 = 20.0;
+/// New SSIDs threshold: raised to 12 so laptops probing saved campus/home Wi-Fi profiles don't false-positive.
+const NEW_SSID_BURST_THRESHOLD: usize = 12;
+/// RSSI deviation threshold (dBm) — tracked for visibility only (roaming students move between rooms).
+const RSSI_DEVIATION_THRESHOLD: f32 = 25.0;
 /// Frame rate spike: if current rate is N times the average, flag it
+#[allow(dead_code)]
 const FRAME_RATE_SPIKE_MULTIPLIER: f32 = 10.0;
-/// Hour-of-day: if device is active outside its usual 80% time range, flag it
-const TIME_ANOMALY_THRESHOLD: f32 = 0.05; // Less than 5% of historical activity at this hour
+/// Hour-of-day baseline threshold (visibility telemetry)
+const TIME_ANOMALY_THRESHOLD: f32 = 0.05;
 
 // Per-Device Profile
 #[derive(Debug, Clone)]
@@ -34,6 +35,7 @@ struct DeviceProfile {
     rssi_sq_sum: f64,
     rssi_count: u32,
     /// Frame count observations (for rate estimation)
+    #[allow(dead_code)]
     frame_observations: Vec<(Instant, u32)>,  // (time, count in that window)
     /// Total observations
     total_observations: u32,
@@ -95,6 +97,7 @@ pub enum BehavioralAnomaly {
     NewSsidBurst { count: usize, ssids: Vec<String> },
     UnusualHour { hour: u8, normal_fraction: f32 },
     RssiDeviation { current: i8, mean: f32, deviation: f32 },
+    #[allow(dead_code)]
     FrameRateSpike { current_rate: f32, normal_rate: f32 },
     NewChannel { channel: u8, known_channels: Vec<u8> },
 }
@@ -291,31 +294,52 @@ pub type SharedProfiler = Arc<Mutex<BehavioralProfiler>>;
 /// Global shared profiler reference for API access
 pub static SHARED_PROFILER: std::sync::Mutex<Option<SharedProfiler>> = std::sync::Mutex::new(None);
 
-/// Process anomalies: fire alerts and feed threat scorer
+/// Process anomalies: only escalate true attack anomalies (large SSID bursts / frame rate spikes).
+/// Normal campus roaming (RSSI changes, channel hops, time-of-day activity) stays informational.
 pub fn handle_anomalies(
     mac: &str,
     anomalies: &[BehavioralAnomaly],
     threat_scorer: &Arc<Mutex<ThreatScorer>>,
 ) {
     for anomaly in anomalies {
-        let weight = anomaly.weight();
-        let description = anomaly.description();
-
-        threat_scorer.lock().unwrap().add_evidence(
-            mac,
-            None,
-            "behavioral_profiler",
-            weight,
-            &description,
-        );
-
-        // Fire alert for significant deviations
-        if weight >= 15.0 {
-            alert::fire_from("behavioral_profiler", Some(&*mac), 
-                Severity::Medium,
-                "Behavioral Anomaly Detected",
-                &format!("MAC: {} | {}", mac, description),
-            );
+        match anomaly {
+            BehavioralAnomaly::NewSsidBurst { count, .. } if *count >= NEW_SSID_BURST_THRESHOLD => {
+                let weight = anomaly.weight();
+                let description = anomaly.description();
+                threat_scorer.lock().unwrap().add_evidence(
+                    mac,
+                    None,
+                    "behavioral_profiler",
+                    weight,
+                    &description,
+                );
+                alert::fire_from(
+                    "behavioral_profiler",
+                    Some(mac),
+                    Severity::Medium,
+                    "Behavioral Anomaly Detected",
+                    &format!("MAC: {} | {}", mac, description),
+                );
+            }
+            BehavioralAnomaly::FrameRateSpike { .. } => {
+                let weight = anomaly.weight();
+                let description = anomaly.description();
+                threat_scorer.lock().unwrap().add_evidence(
+                    mac,
+                    None,
+                    "behavioral_profiler",
+                    weight,
+                    &description,
+                );
+                alert::fire_from(
+                    "behavioral_profiler",
+                    Some(mac),
+                    Severity::Medium,
+                    "Behavioral Anomaly Detected",
+                    &format!("MAC: {} | {}", mac, description),
+                );
+            }
+            _ => {}
         }
     }
 }

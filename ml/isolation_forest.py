@@ -16,7 +16,20 @@ except ImportError:
     print("[ERROR] Required: pip install scikit-learn pandas", file=sys.stderr)
     sys.exit(1)
 
-OUTPUT_DIR = Path(os.environ.get("WIDPS_MODEL_DIR", "ml/output"))
+_ML_DIR = Path(__file__).resolve().parent
+
+
+def _resolve_model_dir() -> Path:
+    env_dir = os.environ.get("WIDPS_MODEL_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    mgmt_dir = _ML_DIR / "output_mgmt"
+    if (mgmt_dir / "isolation_forest.joblib").exists():
+        return mgmt_dir
+    return _ML_DIR / "output"
+
+
+OUTPUT_DIR = _resolve_model_dir()
 MODEL_PATH = OUTPUT_DIR / "isolation_forest.joblib"
 SCALER_PATH = OUTPUT_DIR / "if_scaler.joblib"
 FEATURE_NAMES_PATH = OUTPUT_DIR / "feature_names.txt"
@@ -32,17 +45,22 @@ RANDOM_STATE = 42
 class IsolationForestDetector:
     """Zero-day anomaly detection using Isolation Forest."""
 
-    def __init__(self):
-        if not MODEL_PATH.exists():
+    def __init__(self, model_dir: Path | None = None):
+        out_dir = Path(model_dir) if model_dir is not None else OUTPUT_DIR
+        model_path = out_dir / "isolation_forest.joblib"
+        scaler_path = out_dir / "if_scaler.joblib"
+        feature_names_path = out_dir / "feature_names.txt"
+
+        if not model_path.exists() or not scaler_path.exists():
             raise FileNotFoundError(
-                f"Model not found at {MODEL_PATH}. "
+                f"Model not found at {model_path}. "
                 "Train first: python ml/isolation_forest.py --train"
             )
 
-        self.model = joblib.load(MODEL_PATH)
-        self.scaler = joblib.load(SCALER_PATH)
-        self.feature_names = FEATURE_NAMES_PATH.read_text().strip().split("\n")
-        sys.stderr.write(f"[IF] Loaded Isolation Forest ({N_ESTIMATORS} trees, contamination={CONTAMINATION})\n")
+        self.model = joblib.load(model_path)
+        self.scaler = joblib.load(scaler_path)
+        self.feature_names = feature_names_path.read_text().strip().split("\n")
+        sys.stderr.write(f"[IF] Loaded Isolation Forest from {out_dir} ({N_ESTIMATORS} trees, contamination={CONTAMINATION})\n")
 
     def predict(self, features: np.ndarray) -> dict:
         """Score a feature vector for anomaly."""

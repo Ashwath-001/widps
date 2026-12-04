@@ -4,13 +4,23 @@ After=network.target
 
 [Service]
 Type=simple
-User=root
-WorkingDirectory=/home/ashh/widps
-ExecStartPre=-/usr/sbin/airmon-ng start wlan1
+User=widps
+Group=widps
+WorkingDirectory=/home/ashh/widps/widps-backend
+ExecStartPre=+/usr/sbin/airmon-ng start wlan1
 ExecStart=/home/ashh/widps/widps-backend/target/release/widps
 Restart=always
 RestartSec=5
 TimeoutStopSec=10
+
+# Least-privilege execution: only packet capture capabilities, never full root
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ReadWritePaths=/home/ashh/widps/widps-backend /home/ashh/widps/widps-backend/data /home/ashh/widps/widps-backend/config
 
 # Environment (secrets such as WIDPS_HMAC_KEY live in /etc/widps/widps.env, mode 600)
 EnvironmentFile=/etc/widps/widps.env

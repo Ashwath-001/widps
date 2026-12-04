@@ -27,7 +27,7 @@ export default function QRScanner({ onSuccess, onClose }: QRScannerProps) {
         videoRef.current.srcObject = stream;
         videoRef.current.play();
       }
-    } catch (e) {
+    } catch {
       setError('Camera access denied. Allow camera permission to scan QR codes.');
       setScanning(false);
     }
@@ -42,6 +42,45 @@ export default function QRScanner({ onSuccess, onClose }: QRScannerProps) {
       cancelAnimationFrame(animFrameRef.current);
     }
   }, []);
+
+  const isValidApInput = (ssid: string, bssid: string): boolean => {
+    const cleanSsid = ssid.trim();
+    const hasControl = [...cleanSsid].some((c) => {
+      const code = c.charCodeAt(0);
+      return code < 32 || code === 127;
+    });
+    const macOk = /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(bssid.trim());
+    return cleanSsid.length > 0 && new TextEncoder().encode(cleanSsid).length <= 32 && !hasControl && macOk;
+  };
+
+  const handleQRData = useCallback((data: string) => {
+    try {
+      const parsed = JSON.parse(data);
+      if (typeof parsed.ssid === 'string' && typeof parsed.bssid === 'string' && isValidApInput(parsed.ssid, parsed.bssid)) {
+        const ssid = parsed.ssid.trim();
+        const bssid = parsed.bssid.trim().toUpperCase();
+        setResult({ ssid, bssid });
+        setScanning(false);
+        stopCamera();
+        onSuccess(ssid, bssid);
+      } else {
+        setError('QR code contains invalid AP data (need 1-32B SSID + valid BSSID)');
+      }
+    } catch {
+      // Try parsing as "SSID|BSSID" format
+      const parts = data.split('|');
+      if (parts.length === 2 && isValidApInput(parts[0], parts[1])) {
+        const ssid = parts[0].trim();
+        const bssid = parts[1].trim().toUpperCase();
+        setResult({ ssid, bssid });
+        setScanning(false);
+        stopCamera();
+        onSuccess(ssid, bssid);
+      } else {
+        setError('Invalid QR format. Expected: {"ssid":"...","bssid":"AA:BB:CC:DD:EE:FF"}');
+      }
+    }
+  }, [onSuccess, stopCamera]);
 
   const scanFrame = useCallback(() => {
     if (!videoRef.current || !canvasRef.current || !scanning) return;
@@ -73,32 +112,7 @@ export default function QRScanner({ onSuccess, onClose }: QRScannerProps) {
     if (scanning) {
       animFrameRef.current = requestAnimationFrame(scanFrame);
     }
-  }, [scanning]);
-
-  const handleQRData = (data: string) => {
-    try {
-      const parsed = JSON.parse(data);
-      if (parsed.ssid && parsed.bssid) {
-        setResult({ ssid: parsed.ssid, bssid: parsed.bssid });
-        setScanning(false);
-        stopCamera();
-        onSuccess(parsed.ssid, parsed.bssid);
-      } else {
-        setError('QR code does not contain valid AP data (need ssid + bssid)');
-      }
-    } catch {
-      // Try parsing as "SSID|BSSID" format
-      const parts = data.split('|');
-      if (parts.length === 2 && parts[1].match(/^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/)) {
-        setResult({ ssid: parts[0], bssid: parts[1] });
-        setScanning(false);
-        stopCamera();
-        onSuccess(parts[0], parts[1]);
-      } else {
-        setError('Invalid QR format. Expected: {"ssid":"...","bssid":"AA:BB:CC:DD:EE:FF"}');
-      }
-    }
-  };
+  }, [scanning, handleQRData]);
 
   useEffect(() => {
     startCamera();
@@ -119,11 +133,13 @@ export default function QRScanner({ onSuccess, onClose }: QRScannerProps) {
   const [manualBssid, setManualBssid] = useState('');
 
   const handleManualSubmit = () => {
-    if (manualSsid && manualBssid.match(/^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/i)) {
-      onSuccess(manualSsid, manualBssid);
-      setResult({ ssid: manualSsid, bssid: manualBssid });
+    if (isValidApInput(manualSsid, manualBssid)) {
+      const ssid = manualSsid.trim();
+      const bssid = manualBssid.trim().toUpperCase();
+      onSuccess(ssid, bssid);
+      setResult({ ssid, bssid });
     } else {
-      setError('Enter valid SSID and BSSID (format: AA:BB:CC:DD:EE:FF)');
+      setError('Enter valid SSID (1-32B, no control chars) and BSSID (AA:BB:CC:DD:EE:FF)');
     }
   };
 

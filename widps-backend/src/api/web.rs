@@ -631,9 +631,12 @@ async fn v1_audit_log(State(st): State<AppState>, req: Request) -> Response {
     }
 }
 
-/// GET /api/v1/logs?level=&service=&limit=&offset= ; newest first, invalid lines are skipped.
+/// GET /api/v1/logs?level=&service=&limit=&offset= ; newest first, invalid lines are skipped (admin only).
 async fn v1_logs(State(st): State<AppState>, req: Request) -> Response {
     let a = match guard(&st, req).await { Ok(a) => a, Err(r) => return r };
+    if a.session.role != Role::Admin {
+        return a.ctx.err(ApiError::new(StatusCode::FORBIDDEN, "forbidden", "admin role required"));
+    }
     let q = query_map(&a.parts);
     let limit = match parse_limit(&a.ctx, &q, 100) { Ok(v) => v as usize, Err(r) => return r };
     let offset: usize = match q.get("offset").map(|v| v.parse::<usize>()) {
@@ -707,7 +710,7 @@ pub fn openapi_doc() -> serde_json::Value {
             "/api/v1/alerts/archive": { "post": op("Archive all visible alerts {confirm: \"CLEAR\"} (admin)") },
             "/api/v1/audit/verify": { "get": op("Verify the alert and audit hash chains") },
             "/api/v1/audit/log": { "get": op("Audit log newest first; query: limit, before_id (admin)") },
-            "/api/v1/logs": { "get": op("Structured logs for today; query: level, service, limit, offset") },
+            "/api/v1/logs": { "get": op("Structured logs for today; query: level, service, limit, offset (admin)") },
             "/api/v1/openapi.json": { "get": op("This document") },
             "/api/v1/{legacy}": { "get": op("Every other /api/<path> route is also served as /api/v1/<path> with v1 error bodies; these keep their legacy response shapes until ported") }
         }
@@ -730,16 +733,30 @@ async fn legacy(State(st): State<AppState>, req: Request) -> Response {
     if let Some(rest) = url.strip_prefix("/api/v1/") {
         url = format!("/api/{}", rest);
     }
+    let url_path = url.split('?').next().unwrap_or(&url).trim_end_matches('/');
+    if (matches!(url_path, "/api/audit/log" | "/api/logs" | "/api/logs/services" | "/api/report" | "/api/users" | "/api/webhook")
+        || url_path.starts_with("/api/users/")
+        || url_path.starts_with("/api/webhook/"))
+        && a.session.role != Role::Admin
+    {
+        return a.ctx.err(ApiError::new(StatusCode::FORBIDDEN, "forbidden", "admin role required"));
+    }
     let body = String::from_utf8_lossy(&a.body).to_string();
     let (ctx, actor) = (st.ctx.clone(), a.actor.clone());
     match blocking(move || legacy::handle(&ctx, &method, &url, &body, &actor)).await {
         Ok(r) if r.status == 404 && a.ctx.v1 => a.ctx.err(ApiError::not_found("not found")),
-        Ok(r) => (
-            StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            [(header::CONTENT_TYPE, r.content_type)],
-            r.body,
-        )
-            .into_response(),
+        Ok(r) => {
+            let mut res = (
+                StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                [(header::CONTENT_TYPE, r.content_type)],
+                r.body,
+            )
+                .into_response();
+            if let Some(csp) = r.csp {
+                res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
+            }
+            res
+        }
         Err(e) => a.ctx.err(e),
     }
 }
@@ -780,6 +797,7 @@ mod tests {
             sse_broadcaster: Arc::new(Mutex::new(crate::api::sse::SseBroadcaster::new())),
             config_flags: Arc::new(crate::app::config::ConfigFlags::new()),
             database: Arc::new(Mutex::new(db)),
+            webhook_config: Arc::new(Mutex::new(crate::api::webhook::WebhookConfig::default())),
         };
         AppState { ctx, auth: Arc::new(cfg) }
     }
@@ -1263,6 +1281,23 @@ mod tests {
         st.ctx.runtime.set_ml_running(true);
         let (_, v) = json_of(&st, authed("GET", "/api/status", &l).body(Body::empty()).unwrap()).await;
         assert_eq!((v["monitoringActive"].as_bool(), v["aiModelStatus"].as_str()), (Some(true), Some("Running (Random Forest)")));
+    }
+
+    #[tokio::test]
+    async fn viewer_cannot_read_admin_logs_audit_or_report() {
+        let st = state();
+        let viewer = login_as(&st, "viewer").await;
+        let admin = login_as(&st, "admin").await;
+        for p in ["/api/v1/logs", "/api/logs", "/api/logs/services", "/api/audit/log", "/api/report", "/api/users", "/api/webhook"] {
+            let (s, _, _) = send(&st, authed("GET", p, &viewer).body(Body::empty()).unwrap()).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "viewer must be forbidden on {}", p);
+            let (s_admin, h_admin, _) = send(&st, authed("GET", p, &admin).body(Body::empty()).unwrap()).await;
+            assert_eq!(s_admin, StatusCode::OK, "admin must succeed on {}", p);
+            if p == "/api/report" {
+                let csp = h_admin.get(header::CONTENT_SECURITY_POLICY).and_then(|v| v.to_str().ok()).unwrap_or("");
+                assert!(csp.contains("default-src 'none'"), "report must include strict CSP: {}", csp);
+            }
+        }
     }
 }
 

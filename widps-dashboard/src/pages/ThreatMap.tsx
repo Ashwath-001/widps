@@ -3,8 +3,9 @@ import { ShieldAlert, Crosshair, Wifi, Clock, Gauge, Eye, EyeOff, Ban, ShieldChe
 import Card from '../components/common/Card';
 import StatusBadge from '../components/common/StatusBadge';
 import { useLiveAlerts } from '../hooks/useLiveData';
-import { useToastContext } from '../hooks/ToastContext';
+import { useToastContext } from '../hooks/useToastContext';
 import { ackAlert, setVerdict } from '../lib/alertsApi';
+import { useSession } from '../components/auth/SessionContext';
 import type { AlertItem, ThreatEvent } from '../types';
 
 function serverStatus(a: AlertItem): ThreatEvent['status'] {
@@ -16,6 +17,8 @@ function serverStatus(a: AlertItem): ThreatEvent['status'] {
 export default function ThreatMap() {
   const alerts = useLiveAlerts();
   const toast = useToastContext();
+  const { session } = useSession() ?? {};
+  const isAdmin = session?.role === 'admin';
   const [overrideStatuses, setOverrideStatuses] = useState<Record<string, ThreatEvent['status']>>({});
   const [search, setSearch] = useState('');
   const [severityFilter, setSeverityFilter] = useState<string>('all');
@@ -184,33 +187,39 @@ export default function ThreatMap() {
                 <InfoRow icon={ShieldAlert} label="Status" value="" custom={<StatusBadge status={t.status} />} />
               </div>
 
-              <div className="flex items-center gap-2 pt-3 border-t border-[var(--color-border-soft)]">
-                <ActionButton
-                  icon={Eye}
-                  label="Investigate"
-                  onClick={() => updateStatus(t.id, 'Investigating')}
-                  active={t.status === 'Investigating'}
-                />
-                <ActionButton
-                  icon={ShieldCheck}
-                  label="Confirm Attack"
-                  onClick={() => confirmAttack(t)}
-                  active={false}
-                />
-                <ActionButton
-                  icon={EyeOff}
-                  label="Ignore"
-                  onClick={() => updateStatus(t.id, 'Ignored')}
-                  active={t.status === 'Ignored'}
-                />
-                <ActionButton
-                  icon={Ban}
-                  label="Block"
-                  onClick={() => updateStatus(t.id, 'Mitigated')}
-                  active={t.status === 'Mitigated'}
-                  danger
-                />
-              </div>
+              {isAdmin ? (
+                <div className="flex items-center gap-2 pt-3 border-t border-[var(--color-border-soft)] flex-wrap">
+                  <ActionButton
+                    icon={Eye}
+                    label="Investigate"
+                    onClick={() => updateStatus(t.id, 'Investigating')}
+                    active={t.status === 'Investigating'}
+                  />
+                  <ActionButton
+                    icon={ShieldCheck}
+                    label="Confirm Attack"
+                    onClick={() => confirmAttack(t)}
+                    active={false}
+                  />
+                  <ActionButton
+                    icon={EyeOff}
+                    label="Ignore"
+                    onClick={() => updateStatus(t.id, 'Ignored')}
+                    active={t.status === 'Ignored'}
+                  />
+                  <ActionButton
+                    icon={Ban}
+                    label="Block"
+                    onClick={() => updateStatus(t.id, 'Mitigated')}
+                    active={t.status === 'Mitigated'}
+                    danger
+                  />
+                </div>
+              ) : (
+                <p className="text-[11px] text-[var(--color-text-muted)] pt-3 border-t border-[var(--color-border-soft)]">
+                  Sign in as an administrator to acknowledge, classify, or mitigate threats.
+                </p>
+              )}
             </Card>
           ))}
         </div>

@@ -54,6 +54,7 @@ struct AlertLine<'a> {
 static ALERT_FILE_LOCK: Mutex<()> = Mutex::new(());
 static SSE_BROADCASTER: Mutex<Option<SharedBroadcaster>> = Mutex::new(None);
 static DB_HANDLE: Mutex<Option<crate::store::db::SharedDb>> = Mutex::new(None);
+static WEBHOOK_HANDLE: Mutex<Option<crate::api::webhook::WebhookDispatcher>> = Mutex::new(None);
 
 pub fn set_broadcaster(broadcaster: SharedBroadcaster) {
     *SSE_BROADCASTER.lock().unwrap() = Some(broadcaster);
@@ -61,6 +62,10 @@ pub fn set_broadcaster(broadcaster: SharedBroadcaster) {
 
 pub fn set_database(db: crate::store::db::SharedDb) {
     *DB_HANDLE.lock().unwrap() = Some(db);
+}
+
+pub fn set_webhook(dispatcher: crate::api::webhook::WebhookDispatcher) {
+    *WEBHOOK_HANDLE.lock().unwrap() = Some(dispatcher);
 }
 
 #[allow(dead_code)]
@@ -119,6 +124,20 @@ pub fn fire_from(detector: &str, subject: Option<&str>, sev: Severity, title: &s
             if let Ok(mut b) = broadcaster.lock() {
                 b.push("alert", &line);
             }
+        }
+    }
+
+    if let Ok(guard) = WEBHOOK_HANDLE.lock() {
+        if let Some(ref dispatcher) = *guard {
+            dispatcher.enqueue(crate::api::webhook::WebhookEvent {
+                event: "widps.alert",
+                timestamp: ts,
+                detector: detector.to_string(),
+                severity: sev_str.to_string(),
+                title: title.to_string(),
+                detail: safe_detail,
+                bssid: subject,
+            });
         }
     }
 }

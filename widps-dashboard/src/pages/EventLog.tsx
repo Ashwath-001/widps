@@ -4,8 +4,9 @@ import Card from '../components/common/Card';
 import Select from '../components/common/Select';
 import StatusBadge from '../components/common/StatusBadge';
 import { useLiveAlerts } from '../hooks/useLiveData';
-import { useToastContext } from '../hooks/ToastContext';
+import { useToastContext } from '../hooks/useToastContext';
 import { ackAlert } from '../lib/alertsApi';
+import { useSession } from '../components/auth/SessionContext';
 import type { LogEntry } from '../types';
 import { downloadCsv } from '../lib/csv';
 
@@ -32,6 +33,8 @@ function exportToCsv(logs: LogEntry[]) {
 export default function EventLog() {
   const alerts = useLiveAlerts();
   const toast = useToastContext();
+  const { session } = useSession() ?? {};
+  const isAdmin = session?.role === 'admin';
   const [query, setQuery] = useState('');
   const [severityFilter, setSeverityFilter] = useState('');
   const [pageSize, setPageSize] = useState(25);
@@ -149,8 +152,8 @@ export default function EventLog() {
             options={PAGE_SIZE_OPTIONS}
           />
 
-          {/* Bulk actions */}
-          {selected.size > 0 && (
+          {/* Bulk actions (Admin only) */}
+          {isAdmin && selected.size > 0 && (
             <button
               onClick={bulkAcknowledge}
               className="h-[30px] px-2.5 rounded-lg text-xs font-medium bg-green-500/10 text-green-400 border border-green-500/30 flex items-center gap-1 transition-colors hover:bg-green-500/20"
@@ -176,14 +179,16 @@ export default function EventLog() {
             <table className="w-full text-xs min-w-[700px]">
               <thead>
                 <tr className="border-b border-[var(--color-border)] text-left text-[10px] text-[var(--color-text-muted)] uppercase tracking-wide">
-                  <th className="px-3 py-2.5 w-8">
-                    <input
-                      type="checkbox"
-                      checked={selected.size === paginatedLogs.length && paginatedLogs.length > 0}
-                      onChange={selectAll}
-                      className="rounded border-[var(--color-border)]"
-                    />
-                  </th>
+                  {isAdmin && (
+                    <th className="px-3 py-2.5 w-8">
+                      <input
+                        type="checkbox"
+                        checked={selected.size === paginatedLogs.length && paginatedLogs.length > 0}
+                        onChange={selectAll}
+                        className="rounded border-[var(--color-border)]"
+                      />
+                    </th>
+                  )}
                   <th className="px-3 py-2.5 font-medium">Time</th>
                   <th className="px-3 py-2.5 font-medium">Severity</th>
                   <th className="px-3 py-2.5 font-medium">Event</th>
@@ -194,14 +199,16 @@ export default function EventLog() {
               <tbody className="divide-y divide-[var(--color-border-soft)]">
                 {paginatedLogs.map((e) => (
                   <tr key={e.id} className={`hover:bg-white/[0.03] transition-colors ${selected.has(e.id) ? 'bg-[var(--color-accent-blue)]/5' : ''}`}>
-                    <td className="px-3 py-2">
-                      <input
-                        type="checkbox"
-                        checked={selected.has(e.id)}
-                        onChange={() => toggleSelect(e.id)}
-                        className="rounded border-[var(--color-border)]"
-                      />
-                    </td>
+                    {isAdmin && (
+                      <td className="px-3 py-2">
+                        <input
+                          type="checkbox"
+                          checked={selected.has(e.id)}
+                          onChange={() => toggleSelect(e.id)}
+                          className="rounded border-[var(--color-border)]"
+                        />
+                      </td>
+                    )}
                     <td className="px-3 py-2 data-mono text-[var(--color-text-muted)] whitespace-nowrap">{e.time}</td>
                     <td className="px-3 py-2"><StatusBadge status={e.severity} /></td>
                     <td className="px-3 py-2 font-medium text-[var(--color-text)] max-w-[200px] truncate">{e.attack}</td>

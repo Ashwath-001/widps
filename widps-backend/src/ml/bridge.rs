@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 pub struct FrameForMl {
     pub fc_type: u8,
     pub fc_subtype: u8,
+    pub bssid: String,
+    pub channel: u8,
     pub dst: String,
     pub src: String,
     pub rssi: i8,
@@ -33,6 +35,10 @@ pub struct MlPrediction {
     pub threat_score: u32,
     pub inference_ms: f64,
     pub frame_count: u32,
+    #[serde(default)]
+    pub bssid: Option<String>,
+    #[serde(default)]
+    pub shap_explanation: Option<serde_json::Value>,
     /// Monotonic id assigned by the reader thread when a prediction arrives.
     #[serde(default)]
     pub seq: u64,
@@ -59,11 +65,34 @@ enum Exit {
 }
 
 impl MlBridge {
+    /// Resolves Python interpreter and inference script whether invoked from repo root or `widps-backend/`.
+    pub fn resolve_ml_paths() -> (String, String) {
+        let py = std::env::var("WIDPS_PYTHON").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
+            for candidate in ["ml/.venv/bin/python", "../ml/.venv/bin/python"] {
+                if std::path::Path::new(candidate).exists() {
+                    return candidate.to_string();
+                }
+            }
+            "python3".to_string()
+        });
+        let script = std::env::var("WIDPS_ML_SCRIPT").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
+            for candidate in ["ml/inference.py", "../ml/inference.py"] {
+                if std::path::Path::new(candidate).exists() {
+                    return candidate.to_string();
+                }
+            }
+            "ml/inference.py".to_string()
+        });
+        (py, script)
+    }
+
     pub fn start_python(python_path: &str, script_path: &str, runtime: Arc<RuntimeState>) -> Self {
         let (py, script) = (python_path.to_string(), script_path.to_string());
         Self::start(
             move || {
                 let mut c = Command::new(&py);
+                let _ = std::fs::create_dir_all("/tmp/widps-matplotlib");
+                c.env("MPLCONFIGDIR", "/tmp/widps-matplotlib");
                 c.args([script.as_str(), "--stdin"]);
                 c
             },
@@ -308,6 +337,8 @@ mod tests {
             threat_score: 80,
             inference_ms: 1.0,
             frame_count: 100,
+            bssid: None,
+            shap_explanation: None,
             seq,
         }
     }
@@ -403,7 +434,8 @@ mod tests {
 
     fn frame() -> FrameForMl {
         FrameForMl {
-            fc_type: 0, fc_subtype: 12, dst: "ff:ff:ff:ff:ff:ff".into(), src: "aa:bb:cc:dd:ee:ff".into(), rssi: -50,
+            fc_type: 0, fc_subtype: 12, bssid: "aa:bb:cc:dd:ee:ff".into(), channel: 6,
+            dst: "ff:ff:ff:ff:ff:ff".into(), src: "aa:bb:cc:dd:ee:ff".into(), rssi: -50,
             frame_length: 26, duration: 0, protected: 0, retry: 0, reason_code: 7, seq_num: 1, inter_frame_time: 0.01, timestamp: 1.0,
         }
     }

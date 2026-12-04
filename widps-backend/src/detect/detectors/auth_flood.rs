@@ -22,7 +22,7 @@ impl AuthFloodDetector {
         Self { targets: HashMap::new() }
     }
 
-    pub fn process(&mut self, target_bssid: &str, source_mac: &str) {
+    pub fn process(&mut self, target_bssid: &str, source_mac: &str) -> bool {
         let now = Instant::now();
         let state = self.targets.entry(target_bssid.to_string()).or_insert_with(|| TargetState {
             count: 0,
@@ -59,7 +59,9 @@ impl AuthFloodDetector {
                         state.count, target_bssid, WINDOW, state.unique_sources.len()
                     ),
                 );
+                return true;
             }
         }
+        false
     }
 }

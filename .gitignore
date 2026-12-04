@@ -66,6 +66,7 @@ ml/output_mgmt/
 # Documentation is kept locally, not in the repository
 *.md
 docs/
+API-Docs/
 
 # Generated model artifacts are kept locally
 ml/output/

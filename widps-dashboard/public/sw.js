@@ -1,9 +1,7 @@
 // WIDPS Service Worker — Background Push Notifications
 
-const CACHE_NAME = 'widps-v1';
-
-// Install: cache critical assets for offline shell
-self.addEventListener('install', (event) => {
+// Install: skip waiting so updates activate immediately
+self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
@@ -66,7 +64,7 @@ self.addEventListener('push', (event) => {
         requireInteraction: data.severity === 'Critical',
       })
     );
-  } catch (e) {
+  } catch {
     // Fallback for plain text push
     event.waitUntil(
       self.registration.showNotification('WIDPS Alert', {

@@ -5,3 +5,4 @@ pub mod auth;
 pub mod sse;
 pub mod report_generator;
 pub mod siem_forwarder;
+pub mod webhook;

@@ -17,6 +17,17 @@ export default defineConfig(({ mode }) => {
     plugins: [react()],
     server: { host, port, proxy },
     preview: { host, port, proxy },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules/three')) return 'three-engine'
+            if (id.includes('node_modules/recharts') || id.includes('node_modules/d3-')) return 'charts-vendor'
+            if (id.includes('node_modules/framer-motion') || id.includes('node_modules/motion-')) return 'motion-vendor'
+          },
+        },
+      },
+    },
     // SPA fallback: serve index.html for all routes (no 404 on /honeypot)
     appType: 'spa',
   }

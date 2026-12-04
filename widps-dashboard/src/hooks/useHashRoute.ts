@@ -1,33 +1,39 @@
 import { useState, useEffect, useCallback } from 'react';
 import { ALL_PAGE_KEYS, type PageKey } from '../config/navigation';
 
+export type RouteKey = 'landing' | PageKey;
 
-function getPageFromUrl(): PageKey {
+const ROUTE_EVENT = 'widps:routechange';
+
+export function getRouteFromUrl(): RouteKey {
   const path = window.location.pathname.replace(/^\//, '').replace(/\/$/, '');
-  if (!path || path === 'index.html') return 'overview';
+  if (!path || path === 'index.html' || path === 'landing') return 'landing';
   if (ALL_PAGE_KEYS.includes(path as PageKey)) {
     return path as PageKey;
   }
-  return 'overview';
+  return 'landing';
 }
 
-export function useHashRoute(): [PageKey, (page: PageKey) => void] {
-  const [page, setPageState] = useState<PageKey>(getPageFromUrl);
+export function useHashRoute(): [RouteKey, (route: RouteKey) => void] {
+  const [route, setRouteState] = useState<RouteKey>(getRouteFromUrl);
 
   useEffect(() => {
-    if (window.location.pathname === '/' || window.location.pathname === '/index.html') {
-      window.history.replaceState(null, '', '/overview');
-    }
-
-    const handler = () => setPageState(getPageFromUrl());
+    const handler = () => setRouteState(getRouteFromUrl());
     window.addEventListener('popstate', handler);
-    return () => window.removeEventListener('popstate', handler);
+    window.addEventListener(ROUTE_EVENT, handler);
+    return () => {
+      window.removeEventListener('popstate', handler);
+      window.removeEventListener(ROUTE_EVENT, handler);
+    };
   }, []);
 
-  const navigate = useCallback((key: PageKey) => {
-    window.history.pushState(null, '', `/${key}`);
-    setPageState(key);
+  const navigate = useCallback((key: RouteKey) => {
+    const targetPath = key === 'landing' ? '/' : `/${key}`;
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState(null, '', targetPath);
+    }
+    window.dispatchEvent(new Event(ROUTE_EVENT));
   }, []);
 
-  return [page, navigate];
+  return [route, navigate];
 }

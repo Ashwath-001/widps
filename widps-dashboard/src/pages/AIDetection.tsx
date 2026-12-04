@@ -56,6 +56,7 @@ export default function AIDetection() {
   const [threats, setThreats] = useState<ThreatProfile[]>([]);
   const [history, setHistory] = useState<PredictionHistoryItem[]>([]);
   const [confusionMatrix, setConfusionMatrix] = useState<ConfusionMatrixData | null>(null);
+  const [aiStatusText, setAiStatusText] = useState<string>('');
 
   useEffect(() => {
     let cancelled = false;
@@ -63,10 +64,12 @@ export default function AIDetection() {
       const pred = await fetchAi<AiPrediction>('/api/ai/predict');
       const thr = await fetchAi<ThreatProfile[]>('/api/threats');
       const hist = await fetchAi<PredictionHistoryItem[]>('/api/ai/history');
+      const sys = await fetchAi<{ aiModelStatus?: string }>('/api/status');
       if (!cancelled) {
         if (pred) setPrediction(pred);
         if (thr) setThreats(thr);
         if (hist) setHistory(hist);
+        if (sys?.aiModelStatus) setAiStatusText(sys.aiModelStatus);
       }
       if (!cancelled) setTimeout(poll, 3000);
     };
@@ -85,7 +88,18 @@ export default function AIDetection() {
     return () => { cancelled = true; };
   }, []);
 
+  const supervisorOnline = aiStatusText.toLowerCase().includes('running');
   const modelOnline = prediction !== null && prediction.frame_count > 0;
+  const badgeLabel = modelOnline
+    ? 'Model Online (Active)'
+    : supervisorOnline
+      ? 'Model Loaded (Standby)'
+      : 'Model Offline';
+  const badgeStyle = modelOnline
+    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+    : supervisorOnline
+      ? 'bg-sky-500/15 text-sky-400 border-sky-500/30'
+      : 'bg-yellow-500/15 text-yellow-400 border-yellow-500/30';
 
   return (
     <div className="space-y-6">
@@ -93,15 +107,11 @@ export default function AIDetection() {
         <div>
           <h1 className="text-xl font-semibold">AI Detection Engine</h1>
           <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-            Real-time ONNX ML classifier + composite threat scoring.
+            Real-time 150-tree Random Forest classifier (120 features) + composite threat scoring.
           </p>
         </div>
-        <span className={`px-3 py-1 rounded-full text-xs font-medium border ${
-          modelOnline
-            ? 'bg-green-500/10 text-green-400 border-green-500/20'
-            : 'bg-yellow-500/10 text-yellow-400 border-yellow-500/20'
-        }`}>
-          {modelOnline ? 'Model Online' : 'Model Offline'}
+        <span className={`px-3 py-1.5 rounded-full text-xs font-semibold border ${badgeStyle}`}>
+          {badgeLabel}
         </span>
       </div>
 

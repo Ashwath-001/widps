@@ -9,7 +9,20 @@ from pathlib import Path
 from collections import deque, Counter
 import joblib
 
-OUTPUT_DIR = Path(os.environ.get("WIDPS_MODEL_DIR", "ml/output"))
+_ML_DIR = Path(__file__).resolve().parent
+
+
+def _resolve_output_dir() -> Path:
+    env_dir = os.environ.get("WIDPS_MODEL_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    mgmt_dir = _ML_DIR / "output_mgmt"
+    if (mgmt_dir / "model_rf.joblib").exists():
+        return mgmt_dir
+    return _ML_DIR / "output"
+
+
+OUTPUT_DIR = _resolve_output_dir()
 MODEL_PATH = OUTPUT_DIR / "model_rf.joblib"
 TFIDF_PATH = OUTPUT_DIR / "tfidf_vectorizer.joblib"
 LABEL_ENCODER_PATH = OUTPUT_DIR / "label_encoder.joblib"
@@ -17,6 +30,7 @@ FEATURE_NAMES_PATH = OUTPUT_DIR / "feature_names.txt"
 
 WINDOW_SIZE_SEC = 1.0
 ALERT_THRESHOLD = 0.70
+META_COLS = {"label", "label_name", "file", "folder"}
 
 BACKEND_ALERTS_FILE = "widps_alerts.jsonl"
 BACKEND_NETWORKS_FILE = "widps_networks.json"
@@ -46,7 +60,7 @@ class WIDPSClassifier:
         if enable_shap:
             try:
                 from shap_explainer import ShapExplainer
-                self.shap_explainer = ShapExplainer()
+                self.shap_explainer = ShapExplainer(model_dir=OUTPUT_DIR)
                 sys.stderr.write("[Model] SHAP explainer loaded successfully\n")
             except ImportError:
                 sys.stderr.write("[Model] SHAP not available (install: pip install shap)\n")
@@ -57,7 +71,7 @@ class WIDPSClassifier:
         self.isolation_forest = None
         try:
             from isolation_forest import IsolationForestDetector
-            self.isolation_forest = IsolationForestDetector()
+            self.isolation_forest = IsolationForestDetector(model_dir=OUTPUT_DIR)
             sys.stderr.write("[Model] Isolation Forest loaded (zero-day detection active)\n")
         except FileNotFoundError:
             sys.stderr.write("[Model] Isolation Forest not trained yet (run: python ml/isolation_forest.py --train)\n")
@@ -199,7 +213,7 @@ class WIDPSClassifier:
             except Exception as e:
                 sys.stderr.write(f"[SHAP-warn] Explanation failed: {e}\n")
 
-        # Isolation Forest zero-day check
+        # Isolation Forest zero-day check (telemetry only unless WIDPS_ENABLE_ZERO_DAY=1)
         if self.isolation_forest:
             try:
                 if_result = self.isolation_forest.predict(combined)
@@ -208,8 +222,12 @@ class WIDPSClassifier:
                     "confidence": if_result["confidence"],
                     "anomaly_score": if_result["anomaly_score"],
                 }
-                # If RF says Normal but IF says anomaly → potential zero-day
-                if label == "Normal" and if_result["is_anomaly"] and if_result["confidence"] > 0.6:
+                if (
+                    os.environ.get("WIDPS_ENABLE_ZERO_DAY") == "1"
+                    and label == "Normal"
+                    and if_result["is_anomaly"]
+                    and if_result["confidence"] > 0.6
+                ):
                     result["label"] = "Zero_Day_Anomaly"
                     result["threat_score"] = int(70 * if_result["confidence"])
                     result["zero_day"] = True
@@ -218,22 +236,52 @@ class WIDPSClassifier:
 
         return result
 
-    def process_frame(self, frame: dict) -> dict | None:
-        now = frame.get("timestamp", time.time())
-
+    def process_frame_grouped(self, frame: dict) -> list[dict]:
+        """Buffers frames per-BSSID over 1s windows so multi-AP campus traffic isn't mixed."""
+        now = float(frame.get("timestamp", time.time()))
         if self.window_start_time is None:
             self.window_start_time = now
 
         self.frame_buffer.append(frame)
+        if now - self.window_start_time < WINDOW_SIZE_SEC:
+            return []
 
-        if now - self.window_start_time >= WINDOW_SIZE_SEC:
-            window_frames = list(self.frame_buffer)
-            self.frame_buffer.clear()
-            self.window_start_time = now
-            result = self.predict_window(window_frames)
-            return result
+        window_frames = list(self.frame_buffer)
+        self.frame_buffer.clear()
+        self.window_start_time = now
+        if not window_frames:
+            return []
 
-        return None
+        by_bssid: dict[str, list[dict]] = {}
+        for f in window_frames:
+            key = (f.get("bssid") or f.get("src") or "unknown").upper()
+            by_bssid.setdefault(key, []).append(f)
+
+        results = []
+        for bssid, group in by_bssid.items():
+            # Recompute per-BSSID inter-frame deltas so other APs don't skew timing features
+            prev_t = None
+            cleaned = []
+            for item in group:
+                ts = float(item.get("timestamp", now))
+                copy = dict(item)
+                copy["inter_frame_time"] = max(0.0, ts - prev_t) if prev_t is not None else 0.0
+                prev_t = ts
+                cleaned.append(copy)
+            pred = self.predict_window(cleaned)
+            pred["bssid"] = bssid
+            results.append(pred)
+        return results
+
+    def process_frame(self, frame: dict) -> dict | None:
+        results = self.process_frame_grouped(frame)
+        if not results:
+            return None
+        # Return highest-threat prediction in this window (or busiest Normal window)
+        attacks = [r for r in results if r["label"] != "Normal"]
+        if attacks:
+            return max(attacks, key=lambda r: (r["threat_score"], r["confidence"]))
+        return max(results, key=lambda r: r["frame_count"])
 
 
 def evaluate_json():
@@ -248,7 +296,7 @@ def evaluate_json():
         return
 
     test_df = pd.read_csv(test_path)
-    feature_cols = [c for c in test_df.columns if c not in ("label", "label_name")]
+    feature_cols = [c for c in test_df.columns if c not in META_COLS]
 
     X_test = test_df[feature_cols].values
     y_true = test_df["label_name"].values if "label_name" in test_df.columns else test_df["label"].values
@@ -291,7 +339,7 @@ def simulate_inference():
     total = 0
     alerts_fired = 0
 
-    feature_cols = [c for c in test_df.columns if c not in ("label", "label_name")]
+    feature_cols = [c for c in test_df.columns if c not in META_COLS]
 
     for idx, row in test_df.iterrows():
         features = row[feature_cols].values.reshape(1, -1)
@@ -513,12 +561,17 @@ def stdin_mode():
         except json.JSONDecodeError:
             continue
 
-        result = classifier.process_frame(frame)
+        results = classifier.process_frame_grouped(frame)
+        if not results:
+            continue
 
-        if result is not None:
-            output = json.dumps(result)
-            sys.stdout.write(output + "\n")
-            sys.stdout.flush()
+        # Emit all non-Normal windows plus at most one Normal heartbeat so Rust sees active BSSIDs.
+        emitted = [r for r in results if r["label"] != "Normal"]
+        if not emitted:
+            emitted = [max(results, key=lambda r: r["frame_count"])]
+        for result in emitted:
+            sys.stdout.write(json.dumps(result) + "\n")
+        sys.stdout.flush()
 
 
 def benchmark():

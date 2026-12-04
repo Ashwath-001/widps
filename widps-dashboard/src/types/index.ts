@@ -37,6 +37,8 @@ export interface AccessPoint {
   beaconIntervalMs: number;
   clientCount: number;
   status: ApStatus;
+  category?: string;
+  randomizedMac?: boolean;
   firstSeen: string;
   lastSeen: string;
   rssiHistory?: number[];

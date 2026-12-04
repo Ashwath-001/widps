@@ -194,6 +194,10 @@ pub fn validate_password(p: &str) -> Result<(), String> {
 }
 
 pub fn create_user(db: &Database, username: &str, password: &str, role: Role, now: i64) -> Result<(), String> {
+    create_user_by(db, "cli", username, password, role, now)
+}
+
+pub fn create_user_by(db: &Database, actor: &str, username: &str, password: &str, role: Role, now: i64) -> Result<(), String> {
     validate_username(username)?;
     validate_password(password)?;
     let hash = hash_password(password)?;
@@ -203,12 +207,16 @@ pub fn create_user(db: &Database, username: &str, password: &str, role: Role, no
             params![username, hash, role.as_str(), now],
         )
         .map_err(|e| if e.to_string().contains("UNIQUE") { format!("user '{}' already exists", username) } else { e.to_string() })?;
-    db.record_audit("cli", "user_create", username, role.as_str());
+    db.record_audit(actor, "user_create", username, role.as_str());
     Ok(())
 }
 
 /// Changes the password and revokes every session of that user.
 pub fn set_password(db: &Database, username: &str, password: &str) -> Result<(), String> {
+    set_password_by(db, "cli", username, password)
+}
+
+pub fn set_password_by(db: &Database, actor: &str, username: &str, password: &str) -> Result<(), String> {
     validate_password(password)?;
     let hash = hash_password(password)?;
     let n = db.conn()
@@ -218,11 +226,15 @@ pub fn set_password(db: &Database, username: &str, password: &str) -> Result<(),
         return Err(format!("no user '{}'", username));
     }
     revoke_user_sessions(db, username)?;
-    db.record_audit("cli", "user_password_change", username, "all sessions revoked");
+    db.record_audit(actor, "user_password_change", username, "all sessions revoked");
     Ok(())
 }
 
 pub fn set_disabled(db: &Database, username: &str, disabled: bool) -> Result<(), String> {
+    set_disabled_by(db, "cli", username, disabled)
+}
+
+pub fn set_disabled_by(db: &Database, actor: &str, username: &str, disabled: bool) -> Result<(), String> {
     let n = db.conn()
         .execute("UPDATE users SET disabled = ?1 WHERE username = ?2", params![disabled as i64, username])
         .map_err(|e| e.to_string())?;
@@ -232,7 +244,7 @@ pub fn set_disabled(db: &Database, username: &str, disabled: bool) -> Result<(),
     if disabled {
         revoke_user_sessions(db, username)?;
     }
-    db.record_audit("cli", if disabled { "user_disable" } else { "user_enable" }, username, "");
+    db.record_audit(actor, if disabled { "user_disable" } else { "user_enable" }, username, "");
     Ok(())
 }
 
@@ -240,6 +252,36 @@ pub fn revoke_user_sessions(db: &Database, username: &str) -> Result<usize, Stri
     db.conn()
         .execute("DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = ?1)", params![username])
         .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct UserSummary {
+    pub username: String,
+    pub role: String,
+    pub disabled: bool,
+    pub created_at: i64,
+    pub active_sessions: u32,
+}
+
+pub fn list_users_detailed(db: &Database, now: i64) -> Vec<UserSummary> {
+    let Ok(mut st) = db.conn().prepare(
+        "SELECT u.username, u.role, u.disabled, u.created_at,
+                (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.absolute_expires > ?1)
+         FROM users u ORDER BY u.username",
+    ) else {
+        return Vec::new();
+    };
+    st.query_map(params![now], |r| {
+        Ok(UserSummary {
+            username: r.get(0)?,
+            role: r.get(1)?,
+            disabled: r.get::<_, i64>(2)? != 0,
+            created_at: r.get(3)?,
+            active_sessions: r.get(4)?,
+        })
+    })
+    .map(|it| it.filter_map(|r| r.ok()).collect())
+    .unwrap_or_default()
 }
 
 pub fn list_users(db: &Database) -> Vec<(String, String, bool)> {

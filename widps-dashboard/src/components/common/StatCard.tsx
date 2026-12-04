@@ -11,6 +11,7 @@ interface StatCardProps {
   tone?: 'default' | 'green' | 'blue' | 'warning' | 'danger';
   subtext?: string;
   delay?: number;
+  onClick?: () => void;
 }
 
 const TONE_COLORS: Record<string, string> = {
@@ -38,18 +39,33 @@ export default function StatCard({
   tone = 'default',
   subtext,
   delay = 0,
+  onClick,
 }: StatCardProps) {
   return (
-    <Card delay={delay} className="p-5">
-      <div className="flex items-start justify-between">
+    <Card
+      delay={delay}
+      className={`p-5 ${onClick ? 'cursor-pointer hover:border-[var(--color-accent-cyan)]/45 hover:-translate-y-0.5 transition-all' : ''}`}
+    >
+      <div
+        onClick={onClick}
+        role={onClick ? 'button' : undefined}
+        tabIndex={onClick ? 0 : undefined}
+        onKeyDown={onClick ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } } : undefined}
+        className="flex items-start justify-between focus:outline-none"
+      >
         <div>
-          <p className="text-xs font-medium text-[var(--color-text-secondary)] uppercase tracking-wide">{label}</p>
-          <p className={`mt-2 text-2xl font-semibold ${TONE_COLORS[tone]}`}>
+          <p className="text-xs font-semibold text-[var(--color-text-secondary)] uppercase tracking-wide">{label}</p>
+          <p className={`mt-2 text-2xl font-bold ${TONE_COLORS[tone]}`}>
             <AnimatedNumber value={value} decimals={decimals} suffix={suffix} />
           </p>
-          {subtext && <p className="mt-1 text-xs text-[var(--color-text-muted)]">{subtext}</p>}
+          {subtext && (
+            <p className="mt-1 text-xs text-[var(--color-text-muted)] flex items-center gap-1">
+              <span>{subtext}</span>
+              {onClick && <span className="text-[var(--color-accent-cyan)]">→</span>}
+            </p>
+          )}
         </div>
-        <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${ICON_BG[tone]}`}>
+        <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${ICON_BG[tone]}`}>
           <Icon size={18} strokeWidth={2} />
         </div>
       </div>
