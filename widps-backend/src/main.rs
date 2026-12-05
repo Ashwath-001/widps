@@ -258,7 +258,7 @@ fn main() {
     let runtime = Arc::new(legacy::RuntimeState::new(&iface));
     // Supervised: restarted with backoff if it exits or stalls; frames are dropped (counted) when it is slow.
     let (ml_py, ml_script) = MlBridge::resolve_ml_paths();
-    let ml = MlBridge::start_python(&ml_py, &ml_script, Arc::clone(&runtime));
+    let ml = Arc::new(MlBridge::start_python(&ml_py, &ml_script, Arc::clone(&runtime)));
     let ml_prediction = Arc::clone(&ml.latest_prediction);
 
     let threat_scorer = Arc::new(Mutex::new(ThreatScorer::new()));
@@ -404,6 +404,7 @@ fn main() {
             packets_per_second: Arc::clone(&packets_per_second),
             traffic_history: Arc::clone(&traffic_history),
             ml_prediction: Arc::clone(&ml_prediction),
+            ml_bridge: Some(Arc::clone(&ml)),
             threat_scorer: Arc::clone(&threat_scorer),
             sse_broadcaster: Arc::clone(&sse_broadcaster),
             config_flags: Arc::clone(&config_flags),
@@ -534,7 +535,7 @@ fn main() {
             let frame_ts = captured.ts;
 
             {
-                let bridge = &ml;
+                let bridge = ml.as_ref();
                 let ml_frame = FrameForMl {
                     fc_type: 0, // frame::parse_frame only returns 802.11 management frames
                     fc_subtype: match parsed.frame_type {

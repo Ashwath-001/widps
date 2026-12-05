@@ -1,6 +1,8 @@
-import { useState, useEffect } from 'react';
-import { BrainCircuit, Clock, ShieldCheck, Cpu, Layers, Activity, TrendingUp, Grid3X3 } from 'lucide-react';
+import { useState, useEffect, useCallback } from 'react';
+import { BrainCircuit, Clock, ShieldCheck, Cpu, Layers, Activity, TrendingUp, Grid3X3, RefreshCw } from 'lucide-react';
 import Card from '../components/common/Card';
+import { useToastContext } from '../hooks/useToastContext';
+import { useSession } from '../components/auth/SessionContext';
 
 interface AiPrediction {
   label: string;
@@ -12,12 +14,23 @@ interface AiPrediction {
 }
 
 interface PredictionHistoryItem {
+  id: number;
   timestamp: string;
   label: string;
   confidence: number;
   threat_score: number;
   frame_count: number;
   bssid?: string | null;
+  has_features?: boolean;
+}
+
+interface OnlineLearningStatus {
+  total_confirmed_samples: number;
+  pending_retrain: number;
+  retrain_threshold: number;
+  status: string;
+  retraining?: boolean;
+  last_result?: string | null;
 }
 
 interface ThreatProfile {
@@ -65,19 +78,40 @@ export default function AIDetection() {
   const [history, setHistory] = useState<PredictionHistoryItem[]>([]);
   const [confusionMatrix, setConfusionMatrix] = useState<ConfusionMatrixData | null>(null);
   const [aiStatusText, setAiStatusText] = useState<string>('');
+  const [onlineStatus, setOnlineStatus] = useState<OnlineLearningStatus | null>(null);
+  const [markingId, setMarkingId] = useState<number | null>(null);
+  const [markedIds, setMarkedIds] = useState<Record<number, boolean>>({});
+  const [retrainBusy, setRetrainBusy] = useState(false);
+
+  const toast = useToastContext();
+  const { session } = useSession() ?? {};
+  const isAdmin = session?.role === 'admin';
+
+  const loadEvaluation = useCallback(async () => {
+    const data =
+      (await fetchAi<ConfusionMatrixData>('/api/v1/ai/evaluation')) ||
+      (await fetchAi<ConfusionMatrixData>('/api/ai/accuracy'));
+    if (data && data.matrix) {
+      setConfusionMatrix(data);
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     const poll = async () => {
-      const pred = await fetchAi<AiPrediction>('/api/ai/predict');
-      const thr = await fetchAi<ThreatProfile[]>('/api/threats');
-      const hist = await fetchAi<PredictionHistoryItem[]>('/api/ai/history');
-      const sys = await fetchAi<{ aiModelStatus?: string }>('/api/status');
+      const [pred, thr, hist, sys, ol] = await Promise.all([
+        fetchAi<AiPrediction>('/api/ai/predict'),
+        fetchAi<ThreatProfile[]>('/api/threats'),
+        fetchAi<PredictionHistoryItem[]>('/api/ai/history'),
+        fetchAi<{ aiModelStatus?: string }>('/api/status'),
+        fetchAi<OnlineLearningStatus>('/api/online-learning/status'),
+      ]);
       if (!cancelled) {
         if (pred) setPrediction(pred);
         if (thr) setThreats(thr);
         if (hist) setHistory(hist);
         if (sys?.aiModelStatus) setAiStatusText(sys.aiModelStatus);
+        if (ol) setOnlineStatus(ol);
       }
       if (!cancelled) setTimeout(poll, 3000);
     };
@@ -87,18 +121,57 @@ export default function AIDetection() {
 
   // Fetch cached hold-out evaluation report once on mount
   useEffect(() => {
-    let cancelled = false;
-    const loadEval = async () => {
-      const data =
-        (await fetchAi<ConfusionMatrixData>('/api/v1/ai/evaluation')) ||
-        (await fetchAi<ConfusionMatrixData>('/api/ai/accuracy'));
-      if (!cancelled && data && data.matrix) {
-        setConfusionMatrix(data);
+    loadEvaluation();
+  }, [loadEvaluation]);
+
+  const markPredictionBenign = async (item: PredictionHistoryItem) => {
+    setMarkingId(item.id);
+    try {
+      const res = await fetch(`/api/ai/predictions/${item.id}/benign`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ whitelist: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.show(data?.error?.message || data?.error || 'Failed to queue benign sample', 'error');
+        return;
       }
-    };
-    loadEval();
-    return () => { cancelled = true; };
-  }, []);
+      setMarkedIds((prev) => ({ ...prev, [item.id]: true }));
+      const ol = await fetchAi<OnlineLearningStatus>('/api/online-learning/status');
+      if (ol) setOnlineStatus(ol);
+      const wlMsg = data.whitelisted && data.bssid ? ` + whitelisted ${data.bssid}` : '';
+      toast.show(`Queued Normal sample #${data.sample_id}${wlMsg} (${data.pending_retrain}/${data.retrain_threshold} pending)`, 'success');
+    } catch {
+      toast.show('Benign feedback request failed', 'error');
+    } finally {
+      setMarkingId(null);
+    }
+  };
+
+  const triggerOnlineRetrain = async (force: boolean) => {
+    setRetrainBusy(true);
+    try {
+      const res = await fetch('/api/online-learning/retrain', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.show(data?.error?.message || data?.error || 'Could not start online retrain', 'error');
+        return;
+      }
+      toast.show('Online retraining started in background (safety-gated)...', 'info');
+      const ol = await fetchAi<OnlineLearningStatus>('/api/online-learning/status');
+      if (ol) setOnlineStatus(ol);
+      setTimeout(() => { loadEvaluation(); }, 5000);
+    } catch {
+      toast.show('Retrain request failed', 'error');
+    } finally {
+      setRetrainBusy(false);
+    }
+  };
 
   const supervisorOnline = aiStatusText.toLowerCase().includes('running');
   const modelOnline = prediction !== null && prediction.frame_count > 0;
@@ -328,6 +401,64 @@ export default function AIDetection() {
         </Card>
       )}
 
+      {/* False-Positive Feedback & Online Retraining */}
+      <Card className="p-5" delay={0.17}>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <div className="flex items-center gap-2">
+            <ShieldCheck size={16} className="text-[var(--color-accent-green)]" />
+            <h3 className="text-sm font-semibold">False-Positive Mitigation &amp; Online Learning</h3>
+          </div>
+          {onlineStatus && (
+            <span className="text-xs data-mono px-2 py-0.5 rounded bg-[var(--color-bg)] border border-[var(--color-border-soft)] text-[var(--color-text-secondary)]">
+              {onlineStatus.retraining
+                ? 'Retraining...'
+                : `${onlineStatus.pending_retrain}/${onlineStatus.retrain_threshold} pending • ${onlineStatus.total_confirmed_samples} total`}
+            </span>
+          )}
+        </div>
+        <p className="text-xs text-[var(--color-text-muted)] mb-3">
+          Mark any false-positive prediction in the history table below as benign to whitelist that BSSID immediately and queue its exact 120-feature window as <code className="text-[var(--color-text)]">Normal</code>. Retraining boosts confirmed samples (<code className="text-[var(--color-text)]">4.0x</code>), enforces hold-out accuracy (&ge;92%) and attack recall gates, and hot-reloads the live detector.
+        </p>
+        {onlineStatus && (
+          <div className="space-y-3">
+            <div className="w-full h-1.5 rounded bg-[var(--color-border-soft)] overflow-hidden">
+              <div
+                className="h-full bg-[var(--color-accent-green)] transition-all"
+                style={{ width: `${Math.min(100, (onlineStatus.pending_retrain / Math.max(1, onlineStatus.retrain_threshold)) * 100)}%` }}
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-[var(--color-text-muted)] data-mono">
+                Status: <span className="text-[var(--color-text)]">{onlineStatus.status}</span>
+                {onlineStatus.last_result ? ` — ${onlineStatus.last_result}` : ''}
+              </span>
+              {isAdmin && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={retrainBusy || Boolean(onlineStatus.retraining) || onlineStatus.pending_retrain < onlineStatus.retrain_threshold}
+                    onClick={() => triggerOnlineRetrain(false)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium bg-[var(--color-accent-blue)]/20 text-[var(--color-accent-blue)] border border-[var(--color-accent-blue)]/30 hover:bg-[var(--color-accent-blue)]/30 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                  >
+                    <RefreshCw size={12} className={onlineStatus.retraining ? 'animate-spin' : ''} />
+                    Retrain &amp; Hot-Reload
+                  </button>
+                  <button
+                    type="button"
+                    disabled={retrainBusy || Boolean(onlineStatus.retraining) || onlineStatus.pending_retrain === 0}
+                    onClick={() => triggerOnlineRetrain(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium bg-[var(--color-bg)] text-[var(--color-text-secondary)] border border-[var(--color-border-soft)] hover:text-[var(--color-text)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                    title="Run gated retrain immediately even if pending samples are below threshold"
+                  >
+                    Force Retrain
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </Card>
+
       {/* Prediction History */}
       {history.length > 0 && (
         <Card className="p-5" delay={0.18}>
@@ -336,26 +467,47 @@ export default function AIDetection() {
             <h3 className="text-sm font-semibold">Prediction History ({history.length})</h3>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-xs min-w-[500px]">
+            <table className="w-full text-xs min-w-[600px]">
               <thead>
                 <tr className="border-b border-[var(--color-border-soft)] text-[10px] text-[var(--color-text-muted)] uppercase">
                   <th className="py-2 text-left">Time</th>
+                  <th className="py-2 text-left">BSSID</th>
                   <th className="py-2 text-left">Classification</th>
                   <th className="py-2 text-right">Confidence</th>
                   <th className="py-2 text-right">Score</th>
                   <th className="py-2 text-right hidden sm:table-cell">Frames</th>
+                  {isAdmin && <th className="py-2 text-right">Feedback</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--color-border-soft)]">
                 {history.slice(0, 20).map((h, i) => (
-                  <tr key={i}>
+                  <tr key={h.id ?? i}>
                     <td className="py-1.5 data-mono text-[var(--color-text-muted)]">{h.timestamp}</td>
+                    <td className="py-1.5 data-mono text-[var(--color-text-secondary)]">{h.bssid || '—'}</td>
                     <td className={`py-1.5 font-medium ${h.label === 'Normal' ? 'text-[var(--color-accent-green)]' : 'text-[var(--color-accent-danger)]'}`}>
                       {h.label}
                     </td>
                     <td className="py-1.5 text-right data-mono">{(h.confidence * 100).toFixed(0)}%</td>
                     <td className="py-1.5 text-right data-mono">{h.threat_score}</td>
                     <td className="py-1.5 text-right data-mono hidden sm:table-cell">{h.frame_count}</td>
+                    {isAdmin && (
+                      <td className="py-1.5 text-right">
+                        {h.label !== 'Normal' && h.has_features ? (
+                          <button
+                            type="button"
+                            disabled={markingId === h.id || Boolean(markedIds[h.id])}
+                            onClick={() => markPredictionBenign(h)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-[var(--color-accent-green)]/15 text-[var(--color-accent-green)] border border-[var(--color-accent-green)]/30 hover:bg-[var(--color-accent-green)]/25 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                            title="Whitelist this BSSID and queue its 120-feature window as Normal"
+                          >
+                            <ShieldCheck size={11} />
+                            {markedIds[h.id] ? 'Queued' : markingId === h.id ? 'Saving...' : 'Mark Benign'}
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-[var(--color-text-muted)]">—</span>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

@@ -3,8 +3,8 @@ version: '3.8'
 services:
   backend:
     build:
-      context: ./widps-backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: widps-backend/Dockerfile
     container_name: widps-backend
     restart: unless-stopped
     network_mode: host          # Required for wlan1mon access
@@ -16,6 +16,10 @@ services:
       - ./widps_alerts.jsonl:/app/widps_alerts.jsonl
       - ./widps_networks.json:/app/widps_networks.json
     environment:
+      - WIDPS_HMAC_KEY=${WIDPS_HMAC_KEY:?WIDPS_HMAC_KEY must be set}
+      - WIDPS_MODEL_DIR=${WIDPS_MODEL_DIR:-/app/ml/output_mgmt}
+      - WIDPS_SESSION_ANOMALY_POLICY=${WIDPS_SESSION_ANOMALY_POLICY:-force_relogin}
+      - WIDPS_FORENSIC_IMMUTABLE=${WIDPS_FORENSIC_IMMUTABLE:-1}
       - WIDPS_SIEM_ENABLED=${WIDPS_SIEM_ENABLED:-0}
       - WIDPS_SIEM_HOST=${WIDPS_SIEM_HOST:-127.0.0.1}
       - WIDPS_SIEM_PORT=${WIDPS_SIEM_PORT:-1514}
@@ -23,7 +27,7 @@ services:
       - WIDPS_SIEM_TCP=${WIDPS_SIEM_TCP:-0}
       - RUST_LOG=info
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8787/api/status"]
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8787/healthz"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -44,11 +48,12 @@ services:
       backend:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost/"]
+      test: ["CMD-SHELL", "wget --no-check-certificate -q -O /dev/null https://127.0.0.1/healthz || nc -z 127.0.0.1 80"]
       interval: 15s
       timeout: 5s
       retries: 3
 
+  wazuh-indexer:
     image: wazuh/wazuh-indexer:4.9.0
     container_name: widps-wazuh-indexer
     restart: unless-stopped

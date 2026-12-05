@@ -40,34 +40,38 @@ BACKEND_NETWORKS_FILE = "widps_networks.json"
 class WIDPSClassifier:
 
     def __init__(self, enable_shap: bool = True):
-        sys.stderr.write(f"[Model] Loading trained artifacts from {OUTPUT_DIR}...\n")
-        from model_integrity import verify_dir
-        verify_dir(OUTPUT_DIR)
-        self.model = joblib.load(MODEL_PATH)
-        self.tfidf = joblib.load(TFIDF_PATH)
-        self.label_encoder = joblib.load(LABEL_ENCODER_PATH)
-        self.feature_names = FEATURE_NAMES_PATH.read_text().strip().split("\n")
-        self.classes = self.label_encoder.classes_
-        sys.stderr.write(f"[Model] Loaded RF with {self.model.n_estimators} trees\n")
-        sys.stderr.write(f"[Model] Classes: {self.classes.tolist()}\n")
-        sys.stderr.write(f"[Model] Features: {len(self.feature_names)} "
-              f"(20 statistical + {len(self.feature_names) - 20} TF-IDF)\n")
-
+        self._enable_shap = enable_shap
+        self._model_lock = threading.Lock()
         self.frame_buffer = deque(maxlen=5000)
         self.window_start_time = None
         self._buffer_lock = threading.Lock()
         self._last_ingest_mono: float | None = None
+        self._load_artifacts()
 
-        # SHAP explainability integration
-        self.shap_explainer = None
-        if enable_shap:
+    def _load_artifacts(self) -> None:
+        out_dir = _resolve_output_dir()
+        sys.stderr.write(f"[Model] Loading trained artifacts from {out_dir}...\n")
+        from model_integrity import verify_dir
+        verify_dir(out_dir)
+        model = joblib.load(out_dir / "model_rf.joblib")
+        tfidf = joblib.load(out_dir / "tfidf_vectorizer.joblib")
+        label_encoder = joblib.load(out_dir / "label_encoder.joblib")
+        feature_names = (out_dir / "feature_names.txt").read_text().strip().split("\n")
+        classes = label_encoder.classes_
+        sys.stderr.write(f"[Model] Loaded RF with {model.n_estimators} trees\n")
+        sys.stderr.write(f"[Model] Classes: {classes.tolist()}\n")
+        sys.stderr.write(f"[Model] Features: {len(feature_names)} "
+              f"(20 statistical + {len(feature_names) - 20} TF-IDF)\n")
+
+        shap_exp = None
+        if self._enable_shap:
             try:
                 from shap_explainer import ShapExplainer
-                self.shap_explainer = ShapExplainer(
-                    model=self.model,
-                    label_encoder=self.label_encoder,
-                    feature_names=self.feature_names,
-                    model_dir=OUTPUT_DIR,
+                shap_exp = ShapExplainer(
+                    model=model,
+                    label_encoder=label_encoder,
+                    feature_names=feature_names,
+                    model_dir=out_dir,
                 )
                 sys.stderr.write("[Model] SHAP explainer loaded successfully\n")
             except ImportError:
@@ -75,16 +79,30 @@ class WIDPSClassifier:
             except Exception as e:
                 sys.stderr.write(f"[Model] SHAP init failed: {e}\n")
 
-        # Isolation Forest for zero-day detection
-        self.isolation_forest = None
+        if_det = None
         try:
             from isolation_forest import IsolationForestDetector
-            self.isolation_forest = IsolationForestDetector(model_dir=OUTPUT_DIR)
+            if_det = IsolationForestDetector(model_dir=out_dir)
             sys.stderr.write("[Model] Isolation Forest loaded (zero-day detection active)\n")
         except FileNotFoundError:
             sys.stderr.write("[Model] Isolation Forest not trained yet (run: python ml/isolation_forest.py --train)\n")
         except Exception as e:
             sys.stderr.write(f"[Model] Isolation Forest init failed: {e}\n")
+
+        with self._model_lock:
+            self.model_dir = out_dir
+            self.model = model
+            self.tfidf = tfidf
+            self.label_encoder = label_encoder
+            self.feature_names = feature_names
+            self.classes = classes
+            self.shap_explainer = shap_exp
+            self.isolation_forest = if_det
+
+    def reload(self) -> None:
+        self._load_artifacts()
+        sys.stderr.write(f"[Model] Hot-reloaded artifacts from {self.model_dir}\n")
+        sys.stderr.flush()
 
     def frame_to_token(self, frame: dict) -> str:
         fc_type = frame.get("fc_type", 0)
@@ -169,25 +187,33 @@ class WIDPSClassifier:
 
         t0 = time.perf_counter()
 
+        with self._model_lock:
+            model = self.model
+            tfidf = self.tfidf
+            label_encoder = self.label_encoder
+            shap_explainer = self.shap_explainer
+            isolation_forest = self.isolation_forest
+            model_dir = self.model_dir
+
         tokens = [self.frame_to_token(f) for f in frames]
         sentence = " ".join(tokens)
 
-        tfidf_vec = self.tfidf.transform([sentence]).toarray()
+        tfidf_vec = tfidf.transform([sentence]).toarray()
         stat_vec = self.extract_window_stats(frames).reshape(1, -1)
         combined = np.nan_to_num(np.hstack([stat_vec, tfidf_vec]), nan=0.0, posinf=0.0, neginf=0.0)
 
-        probabilities = self.model.predict_proba(combined)[0]
+        probabilities = model.predict_proba(combined)[0]
 
         inference_ms = (time.perf_counter() - t0) * 1000
 
         pred_idx = int(np.argmax(probabilities))
-        cls_code = self.model.classes_[pred_idx]
-        label = str(self.label_encoder.inverse_transform([cls_code])[0])
+        cls_code = model.classes_[pred_idx]
+        label = str(label_encoder.inverse_transform([cls_code])[0])
         confidence = float(probabilities[pred_idx])
 
         prob_map = {}
-        for i, c in enumerate(self.model.classes_):
-            cls_name = str(self.label_encoder.inverse_transform([c])[0])
+        for i, c in enumerate(model.classes_):
+            cls_name = str(label_encoder.inverse_transform([c])[0])
             prob_map[cls_name] = round(float(probabilities[i]), 4)
 
         severity_weights = {
@@ -212,22 +238,22 @@ class WIDPSClassifier:
         }
 
         # Add SHAP explanation for non-Normal predictions
-        if self.shap_explainer and label != "Normal" and confidence >= 0.5:
+        if shap_explainer and label != "Normal" and confidence >= 0.5:
             try:
-                explanation = self.shap_explainer.explain(combined, top_k=8)
+                explanation = shap_explainer.explain(combined, top_k=8)
                 result["shap_explanation"] = {
                     "top_features": explanation["top_features"],
                     "base_value": explanation["base_value"],
                     "explain_ms": explanation["explain_ms"],
-                    "model_dir": str(OUTPUT_DIR),
+                    "model_dir": str(model_dir),
                 }
             except Exception as e:
                 sys.stderr.write(f"[SHAP-warn] Explanation failed: {e}\n")
 
         # Isolation Forest zero-day check (telemetry only unless WIDPS_ENABLE_ZERO_DAY=1)
-        if self.isolation_forest:
+        if isolation_forest:
             try:
-                if_result = self.isolation_forest.predict(combined)
+                if_result = isolation_forest.predict(combined)
                 result["isolation_forest"] = {
                     "is_anomaly": if_result["is_anomaly"],
                     "confidence": if_result["confidence"],
@@ -244,6 +270,10 @@ class WIDPSClassifier:
                     result["zero_day"] = True
             except Exception as e:
                 sys.stderr.write(f"[IF-warn] Isolation Forest failed: {e}\n")
+
+        # Attach 120-element feature vector on flagged predictions so admins can queue "Normal" feedback for false positives
+        if result["label"] != "Normal" and combined.shape[1] == 120:
+            result["features"] = [round(float(x), 6) for x in combined[0]]
 
         return result
 
@@ -628,6 +658,15 @@ def stdin_mode():
             try:
                 frame = json.loads(line)
             except json.JSONDecodeError:
+                continue
+
+            if isinstance(frame, dict) and frame.get("__cmd") == "reload":
+                _emit_results(classifier.flush_window(), out_lock)
+                try:
+                    classifier.reload()
+                except Exception as e:
+                    sys.stderr.write(f"[Model-error] Hot-reload failed: {e}\n")
+                    sys.stderr.flush()
                 continue
 
             _emit_results(classifier.process_frame_grouped(frame), out_lock)

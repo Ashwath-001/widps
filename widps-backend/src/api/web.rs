@@ -836,6 +836,7 @@ mod tests {
             packets_per_second: Arc::new(AtomicU32::new(0)),
             traffic_history: Arc::new(Mutex::new(Default::default())),
             ml_prediction: Arc::new(Mutex::new(None)),
+            ml_bridge: None,
             threat_scorer: Arc::new(Mutex::new(crate::detect::threat_scorer::ThreatScorer::new())),
             sse_broadcaster: Arc::new(Mutex::new(crate::api::sse::SseBroadcaster::new())),
             config_flags: Arc::new(crate::app::config::ConfigFlags::new()),
@@ -1406,6 +1407,47 @@ mod tests {
                 assert!(csp.contains("default-src 'none'"), "report must include strict CSP: {}", csp);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn prediction_benign_feedback_queues_normal_sample_and_enforces_rbac() {
+        let st = state();
+        let pid_with_features;
+        let pid_without_features;
+        {
+            let db = st.ctx.database.lock().unwrap();
+            pid_with_features = db.insert_ml_prediction("Evil_Twin", 0.91, 82, 42, Some("AA:BB:CC:DD:EE:FF")).unwrap();
+            let vec_json = serde_json::to_string(&vec![0.125_f64; 120]).unwrap();
+            db.save_prediction_features(pid_with_features, &vec_json);
+            pid_without_features = db.insert_ml_prediction("Normal", 0.99, 0, 12, None).unwrap();
+        }
+        let viewer = login_as(&st, "viewer").await;
+        let admin = login_as(&st, "admin").await;
+
+        let url = format!("/api/ai/predictions/{}/benign", pid_with_features);
+        let (s, _) = json_of(&st, write(&url, &viewer, r#"{"whitelist":true}"#)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+
+        let no_feat_url = format!("/api/ai/predictions/{}/benign", pid_without_features);
+        let (s, err) = json_of(&st, write(&no_feat_url, &admin, "{}")).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{}", err);
+
+        let (s, res) = json_of(&st, write(&url, &admin, r#"{"whitelist":true,"ssid":"OfficeWiFi"}"#)).await;
+        assert_eq!(s, StatusCode::OK, "{}", res);
+        assert_eq!(res["status"], "queued_benign");
+        assert_eq!(res["original_label"], "Evil_Twin");
+        assert_eq!(res["bssid"], "AA:BB:CC:DD:EE:FF");
+        assert_eq!(res["pending_retrain"], 1);
+
+        let (s, ol) = json_of(&st, authed("GET", "/api/online-learning/status", &viewer).body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(ol["total_confirmed_samples"], 1);
+        assert_eq!(ol["pending_retrain"], 1);
+
+        let (s, hist) = json_of(&st, authed("GET", "/api/ai/history", &viewer).body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(hist[0]["has_features"], false);
+        assert_eq!(hist[1]["has_features"], true);
     }
 }
 

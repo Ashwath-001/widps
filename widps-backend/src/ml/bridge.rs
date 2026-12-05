@@ -3,9 +3,9 @@ use std::collections::HashMap;
 use crate::api::legacy::RuntimeState;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -49,6 +49,10 @@ pub struct MlPrediction {
     /// Monotonic id assigned by the reader thread when a prediction arrives.
     #[serde(default)]
     pub seq: u64,
+    /// Full 120-element feature vector attached by inference.py on non-Normal windows
+    /// so analysts can confirm false positives and feed them back into online retraining.
+    #[serde(default, skip_serializing)]
+    pub features: Option<Vec<f64>>,
 }
 
 /// Directory with the model the sensor serves; the same value is passed to the Python process.
@@ -86,6 +90,13 @@ pub fn persist_prediction(
         pred.frame_count,
         bssid,
     );
+    if let (Some(pid), Some(feats)) = (pid, &pred.features) {
+        if feats.len() == 120 {
+            if let Ok(json) = serde_json::to_string(feats) {
+                db.save_prediction_features(pid, &json);
+            }
+        }
+    }
     let sid = match (&pred.shap_explanation, pid) {
         (Some(exp), Some(pid)) => {
             let top = exp
@@ -223,6 +234,23 @@ impl MlBridge {
         Self { tx, runtime, latest_prediction: prediction }
     }
 
+    /// Resolves online_trainer.py whether invoked from repo root or `widps-backend/`.
+    pub fn resolve_trainer_path() -> String {
+        std::env::var("WIDPS_ONLINE_TRAINER").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
+            for candidate in ["ml/online_trainer.py", "../ml/online_trainer.py"] {
+                if std::path::Path::new(candidate).exists() {
+                    return candidate.to_string();
+                }
+            }
+            "ml/online_trainer.py".to_string()
+        })
+    }
+
+    /// Ask the live Python inference process to reload updated model artifacts in-band.
+    pub fn request_reload(&self) -> bool {
+        self.tx.try_send(r#"{"__cmd":"reload"}"#.to_string()).is_ok()
+    }
+
     /// Never blocks: a full queue (slow or restarting ML process) drops the frame and counts it.
     pub fn send_frame(&self, frame: &FrameForMl) {
         if let Ok(json) = serde_json::to_string(frame) {
@@ -231,6 +259,110 @@ impl MlBridge {
             }
         }
     }
+}
+
+static RETRAIN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static RETRAIN_LAST_RESULT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+fn last_retrain_result() -> &'static Mutex<Option<String>> {
+    RETRAIN_LAST_RESULT.get_or_init(|| Mutex::new(None))
+}
+
+struct RetrainGuard;
+impl Drop for RetrainGuard {
+    fn drop(&mut self) {
+        RETRAIN_IN_PROGRESS.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Returns `(retraining_now, last_result_summary)`.
+pub fn online_retrain_status() -> (bool, Option<String>) {
+    let running = RETRAIN_IN_PROGRESS.load(Ordering::SeqCst);
+    let last = last_retrain_result().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    (running, last)
+}
+
+/// Spawns `ml/online_trainer.py` in a background thread and hot-reloads `MlBridge` if a new model passes gates.
+pub fn trigger_online_retrain(
+    bridge: Option<Arc<MlBridge>>,
+    db: crate::api::legacy::SharedDatabase,
+    force: bool,
+    actor: String,
+) -> Result<(), String> {
+    if RETRAIN_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("Online retraining is already in progress".to_string());
+    }
+
+    let (py, _) = MlBridge::resolve_ml_paths();
+    let trainer = MlBridge::resolve_trainer_path();
+    let mdir = model_dir();
+    let flag = if force { "--force" } else { "--retrain" };
+
+    thread::Builder::new()
+        .name("widps-online-retrain".into())
+        .spawn(move || {
+            let _guard = RetrainGuard;
+            let _ = std::fs::create_dir_all("/tmp/widps-matplotlib");
+            let mut cmd = Command::new(&py);
+            cmd.env("MPLCONFIGDIR", "/tmp/widps-matplotlib")
+                .env("WIDPS_MODEL_DIR", &mdir)
+                .args([trainer.as_str(), flag]);
+
+            match cmd.output() {
+                Ok(out) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let tail = stdout
+                        .lines()
+                        .chain(stderr.lines())
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("completed")
+                        .trim()
+                        .to_string();
+
+                    let code = out.status.code().unwrap_or(-1);
+                    let summary = if out.status.success() {
+                        let reloaded = bridge.as_ref().map(|b| b.request_reload()).unwrap_or(false);
+                        let msg = format!("deployed (hot_reload={}): {}", reloaded, tail);
+                        crate::log_info!("online_learning", "Online model retrain succeeded", "hot_reloaded" => reloaded, "summary" => tail);
+                        if let Ok(guard) = db.lock() {
+                            guard.record_audit(&actor, "online_retrain", "model_rf", &msg);
+                        }
+                        msg
+                    } else if code == 2 {
+                        let msg = format!("skipped_or_gated: {}", tail);
+                        crate::log_warn!("online_learning", "Online retrain skipped or blocked by regression gate", "summary" => tail);
+                        if let Ok(guard) = db.lock() {
+                            guard.record_audit(&actor, "online_retrain_gated", "model_rf", &msg);
+                        }
+                        msg
+                    } else {
+                        let msg = format!("failed (exit {}): {}", code, tail);
+                        crate::log_error!("online_learning", "Online model retrain failed", "exit_code" => code, "summary" => tail);
+                        if let Ok(guard) = db.lock() {
+                            guard.record_audit(&actor, "online_retrain_failed", "model_rf", &msg);
+                        }
+                        msg
+                    };
+                    *last_retrain_result().lock().unwrap_or_else(|e| e.into_inner()) = Some(summary);
+                }
+                Err(e) => {
+                    let msg = format!("spawn failed ({}): {}", py, e);
+                    crate::log_error!("online_learning", "Failed to spawn online_trainer.py", "error" => e.to_string());
+                    *last_retrain_result().lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
+                }
+            }
+        })
+        .map_err(|e| {
+            RETRAIN_IN_PROGRESS.store(false, Ordering::SeqCst);
+            format!("Failed to spawn retrain thread: {}", e)
+        })?;
+
+    Ok(())
 }
 
 fn now_ms() -> u64 {
@@ -459,6 +591,7 @@ mod tests {
             isolation_forest: None,
             zero_day: None,
             seq,
+            features: None,
         }
     }
 
@@ -658,6 +791,36 @@ mod tests {
         assert_eq!((v["accuracy"].as_f64(), v["total_samples"].as_u64()), (Some(0.9356), Some(1521)));
         assert_eq!(v["matrix"][1][1], 1);
         assert!(v["method"].as_str().unwrap().contains("never seen"));
+    }
+
+    #[test]
+    fn persist_stores_120_features_when_present() {
+        crate::store::audit::init_for_tests();
+        let dir = std::env::temp_dir().join(format!("widps-feats-{}-{}", std::process::id(), line!()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::store::db::Database::open(&dir.join("f.db").display().to_string());
+        let mut p = pred(1, "Evil_Twin");
+        p.features = Some(vec![0.25; 120]);
+        let (pid, _) = persist_prediction(&db, &p, Some("AA:BB:CC:DD:EE:FF"));
+        let pid = pid.expect("prediction id");
+        let rows = db.get_ml_predictions(5);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].has_features);
+        let (label, bssid, fjson) = db.get_prediction_features(pid).expect("stored features");
+        assert_eq!(label, "Evil_Twin");
+        assert_eq!(bssid.as_deref(), Some("AA:BB:CC:DD:EE:FF"));
+        let parsed: Vec<f64> = serde_json::from_str(&fjson.unwrap()).unwrap();
+        assert_eq!(parsed.len(), 120);
+    }
+
+    #[test]
+    fn request_reload_enqueues_control_command() {
+        let rt = Arc::new(RuntimeState::new("wlan1mon"));
+        let bridge = MlBridge::start(
+            sh(r#"read l; echo '{"label":"Normal","confidence":0.99,"threat_score":0,"inference_ms":1.0,"frame_count":1}'"#),
+            Arc::clone(&rt),
+        );
+        assert!(bridge.request_reload());
     }
 }
 

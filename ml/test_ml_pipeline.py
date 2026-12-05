@@ -118,12 +118,21 @@ class TestMlAccuracyAndPipeline(unittest.TestCase):
         self.assertEqual(flushed[0]["bssid"], bssid)
         self.assertEqual(flushed[0]["frame_count"], 12)
         self.assertNotEqual(flushed[0]["label"], "Normal")
+        self.assertIn("features", flushed[0])
+        self.assertEqual(len(flushed[0]["features"]), 120)
 
         # Idle timeout flush emits the trailing beacon cleanly without waiting for another packet
         time.sleep(0.15)
         tail = self.classifier.flush_if_idle(idle_sec=0.10)
         self.assertEqual(len(tail), 1)
         self.assertEqual(tail[0]["bssid"], "11:22:33:44:55:66")
+
+    def test_hot_reload_and_online_trainer_gates(self):
+        import online_trainer
+        self.assertEqual(online_trainer.RETRAIN_THRESHOLD, 10)
+        self.assertLessEqual(online_trainer.MAX_RECALL_DROP, 0.05)
+        self.classifier.reload()
+        self.assertIsNotNone(self.classifier.model)
 
 
 if __name__ == "__main__":

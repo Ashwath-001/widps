@@ -135,6 +135,7 @@ impl Database {
         // Migration: add shap_explanations table if not already created above (handled by CREATE TABLE IF NOT...
         // Link predictions and explanations to the device and to each other.
         let _ = conn.execute("ALTER TABLE ml_predictions ADD COLUMN bssid TEXT", []);
+        let _ = conn.execute("ALTER TABLE ml_predictions ADD COLUMN features_json TEXT", []);
         for col in ["prediction_id INTEGER", "bssid TEXT", "base_value REAL", "explain_ms REAL", "model_dir TEXT"] {
             let _ = conn.execute(&format!("ALTER TABLE shap_explanations ADD COLUMN {}", col), []);
         }
@@ -301,6 +302,26 @@ impl Database {
         ).ok().map(|_| self.conn.last_insert_rowid())
     }
 
+    /// Persist the 120-element feature vector captured for a non-Normal ML prediction
+    /// so an analyst can later mark it benign and feed it into online retraining.
+    pub fn save_prediction_features(&self, prediction_id: i64, features_json: &str) {
+        let _ = self.conn.execute(
+            "UPDATE ml_predictions SET features_json = ?1 WHERE id = ?2",
+            params![features_json, prediction_id],
+        );
+    }
+
+    /// Look up a prediction's `(label, bssid, features_json)` for benign feedback / re-labeling.
+    pub fn get_prediction_features(&self, prediction_id: i64) -> Option<(String, Option<String>, Option<String>)> {
+        self.conn
+            .query_row(
+                "SELECT label, bssid, features_json FROM ml_predictions WHERE id = ?1",
+                params![prediction_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .ok()
+    }
+
     pub fn insert_shap_explanation(&self, e: &NewExplanation) -> Option<i64> {
         let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
         self.conn.execute(
@@ -343,6 +364,21 @@ impl Database {
             "INSERT INTO confirmed_samples (timestamp, label, features) VALUES (?1, ?2, ?3)",
             params![ts, label, features_json],
         );
+    }
+
+    /// Atomically queue a verified training sample and record an audit trail entry.
+    pub fn queue_confirmed_sample(&self, label: &str, actor: &str, detail: &str, features_json: &str) -> Result<i64, String> {
+        let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        self.immediate(|c| {
+            c.execute(
+                "INSERT INTO confirmed_samples (timestamp, label, features) VALUES (?1, ?2, ?3)",
+                params![ts, label, features_json],
+            )?;
+            let id = c.last_insert_rowid();
+            append_audit(c, actor, "confirmed_sample_queued", label, detail)?;
+            Ok(id)
+        })
+        .map_err(|e| e.to_string())
     }
 
     #[allow(dead_code)]
@@ -492,7 +528,9 @@ impl Database {
 
     pub fn get_ml_predictions(&self, limit: u32) -> Vec<MlPredRow> {
         let mut stmt = self.conn.prepare(
-            "SELECT timestamp, label, confidence, threat_score, frame_count, id, bssid FROM ml_predictions ORDER BY id DESC LIMIT ?1"
+            "SELECT timestamp, label, confidence, threat_score, frame_count, id, bssid,
+                    (features_json IS NOT NULL AND features_json != '') AS has_features
+             FROM ml_predictions ORDER BY id DESC LIMIT ?1"
         ).unwrap();
 
         stmt.query_map(params![limit], |row| {
@@ -504,6 +542,7 @@ impl Database {
                 frame_count: row.get(4)?,
                 id: row.get(5)?,
                 bssid: row.get(6)?,
+                has_features: row.get::<_, i64>(7).unwrap_or(0) != 0,
             })
         }).unwrap().filter_map(|r| r.ok()).collect()
     }
@@ -828,6 +867,7 @@ pub struct MlPredRow {
     pub frame_count: i32,
     pub id: i64,
     pub bssid: Option<String>,
+    pub has_features: bool,
 }
 
 pub struct NewExplanation<'a> {

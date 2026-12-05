@@ -244,6 +244,7 @@ pub struct ApiCtx {
     pub packets_per_second: Arc<AtomicU32>,
     pub traffic_history: SharedTrafficHistory,
     pub ml_prediction: SharedPrediction,
+    pub ml_bridge: Option<Arc<crate::ml::bridge::MlBridge>>,
     pub threat_scorer: SharedThreatScorer,
     pub sse_broadcaster: SharedBroadcaster,
     pub config_flags: SharedConfigFlags,
@@ -277,7 +278,7 @@ impl ApiResponse {
 pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str) -> ApiResponse {
     let ApiCtx {
         runtime, ap_store, current_channel, client_tracker, packets_per_second, traffic_history,
-        ml_prediction, threat_scorer, sse_broadcaster, config_flags, database, webhook_config, containment,
+        ml_prediction, ml_bridge, threat_scorer, sse_broadcaster, config_flags, database, webhook_config, containment,
     } = ctx;
     let url_path = raw_url.split('?').next().unwrap_or(raw_url).trim_end_matches('/');
     let (status, body) = match url_path {
@@ -652,12 +653,139 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
         "/api/online-learning/status" => {
             let db = database.lock().unwrap();
             let (total, pending) = db.get_confirmed_sample_count();
+            let (retraining, last_result) = crate::ml::bridge::online_retrain_status();
+            let state = if retraining {
+                "retraining"
+            } else if pending >= 10 {
+                "ready_to_retrain"
+            } else {
+                "collecting"
+            };
             (200, serde_json::to_string(&serde_json::json!({
                 "total_confirmed_samples": total,
                 "pending_retrain": pending,
                 "retrain_threshold": 10,
-                "status": if pending >= 10 { "ready_to_retrain" } else { "collecting" },
+                "status": state,
+                "retraining": retraining,
+                "last_result": last_result,
             })).unwrap_or_else(|_| "{}".into()))
+        }
+        "/api/online-learning/retrain" => {
+            if method != "POST" {
+                (405, "{\"error\":\"POST required\"}".to_string())
+            } else {
+                let payload = if body.trim().is_empty() {
+                    serde_json::json!({})
+                } else if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+                    v
+                } else {
+                    return ApiResponse::json(400, "{\"error\":\"invalid JSON body\"}".to_string());
+                };
+                let force = payload["force"].as_bool().unwrap_or(false);
+                match crate::ml::bridge::trigger_online_retrain(
+                    ml_bridge.clone(),
+                    Arc::clone(database),
+                    force,
+                    actor.to_string(),
+                ) {
+                    Ok(()) => (202, serde_json::json!({"status": "started", "force": force}).to_string()),
+                    Err(e) => (409, serde_json::json!({"error": e}).to_string()),
+                }
+            }
+        }
+        _ if url_path.starts_with("/api/ai/predictions/") && url_path.ends_with("/benign") => {
+            if method != "POST" {
+                (405, "{\"error\":\"POST required\"}".to_string())
+            } else {
+                let id_str = url_path
+                    .trim_start_matches("/api/ai/predictions/")
+                    .trim_end_matches("/benign");
+                let Ok(pid) = id_str.parse::<i64>() else {
+                    return ApiResponse::json(400, "{\"error\":\"invalid prediction id\"}".to_string());
+                };
+                let payload = if body.trim().is_empty() {
+                    serde_json::json!({})
+                } else if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+                    v
+                } else {
+                    return ApiResponse::json(400, "{\"error\":\"invalid JSON body\"}".to_string());
+                };
+                let want_whitelist = payload.get("whitelist").and_then(|v| v.as_bool()).unwrap_or(true);
+                let explicit_ssid = payload.get("ssid").and_then(|v| v.as_str()).map(|s| s.trim());
+                if let Some(s) = explicit_ssid {
+                    if s.len() > 32 || s.chars().any(|c| c.is_control()) {
+                        return ApiResponse::json(400, "{\"error\":\"ssid must be at most 32 bytes without control characters\"}".to_string());
+                    }
+                }
+                let explicit_bssid = payload.get("bssid").and_then(|v| v.as_str()).and_then(normalize_mac);
+
+                let lookup = database.lock().unwrap().get_prediction_features(pid);
+                let Some((orig_label, stored_bssid, maybe_features)) = lookup else {
+                    return ApiResponse::json(404, "{\"error\":\"prediction not found\"}".to_string());
+                };
+                let Some(features_json) = maybe_features.filter(|s| !s.trim().is_empty()) else {
+                    return ApiResponse::json(400, "{\"error\":\"prediction does not contain stored 120-feature vector\"}".to_string());
+                };
+                let Ok(vec_f) = serde_json::from_str::<Vec<f64>>(&features_json) else {
+                    return ApiResponse::json(400, "{\"error\":\"stored feature vector is corrupt\"}".to_string());
+                };
+                if vec_f.len() != 120 || !vec_f.iter().all(|x| x.is_finite()) {
+                    return ApiResponse::json(400, "{\"error\":\"stored feature vector must contain 120 finite numbers\"}".to_string());
+                }
+
+                let target_bssid = explicit_bssid.or_else(|| stored_bssid.as_deref().and_then(normalize_mac));
+                let mut whitelisted = false;
+
+                if want_whitelist {
+                    if let Some(ref mac) = target_bssid {
+                        let resolved_ssid = explicit_ssid
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string())
+                            .or_else(|| {
+                                ap_store.lock().unwrap().get(mac).map(|ap| ap.ssid.clone()).filter(|s| !s.is_empty())
+                            })
+                            .unwrap_or_else(|| "LearnedSafeAP".to_string());
+
+                        if let Some(ref wl) = *crate::detect::whitelist::SHARED_WHITELIST.lock().unwrap() {
+                            wl.lock().unwrap().add_trusted(&resolved_ssid, mac);
+                            whitelisted = true;
+                        }
+                        if let Some(ap) = ap_store.lock().unwrap().get_mut(mac) {
+                            ap.status = "Normal".to_string();
+                        }
+                        threat_scorer.lock().unwrap().clear_device(mac);
+                        if let Some(ref intel) = *crate::detect::threat_intel::SHARED_INTEL.lock().unwrap() {
+                            intel.lock().unwrap().admin_whitelist(mac, Some("Marked benign from AI history"));
+                        }
+                    }
+                }
+
+                let detail = format!(
+                    "pred_id={} orig_label={} bssid={} whitelisted={}",
+                    pid,
+                    orig_label,
+                    target_bssid.as_deref().unwrap_or("unknown"),
+                    whitelisted
+                );
+                let db = database.lock().unwrap();
+                match db.queue_confirmed_sample("Normal", actor, &detail, &features_json) {
+                    Ok(sample_id) => {
+                        let (total, pending) = db.get_confirmed_sample_count();
+                        (200, serde_json::json!({
+                            "status": "queued_benign",
+                            "prediction_id": pid,
+                            "original_label": orig_label,
+                            "bssid": target_bssid,
+                            "whitelisted": whitelisted,
+                            "sample_id": sample_id,
+                            "total_confirmed_samples": total,
+                            "pending_retrain": pending,
+                            "retrain_threshold": 10,
+                        }).to_string())
+                    }
+                    Err(e) => (500, serde_json::json!({"error": e}).to_string()),
+                }
+            }
         }
         "/api/intel" => {
             // Full threat intelligence — all devices with reputation
