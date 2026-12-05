@@ -174,7 +174,14 @@ export default function LiveNetwork() {
                   </td>
                   <td className="px-4 py-3 text-xs text-[var(--color-text-secondary)]">{ap.encryption || 'OPEN'}</td>
                   <td className="px-4 py-3">
-                    <StatusBadge status={ap.status || 'Normal'} />
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <StatusBadge status={ap.status || 'Normal'} />
+                      {ap.isQuarantined && (
+                        <span className="px-1.5 py-0.5 rounded text-[9px] data-mono font-semibold bg-red-500/15 text-red-300 border border-red-500/35">
+                          QUARANTINED
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="px-4 py-3 data-mono text-xs text-right text-[var(--color-text-muted)]">{ap.lastSeen}</td>
                 </tr>
@@ -206,8 +213,13 @@ export default function LiveNetwork() {
               </button>
             </div>
 
-            <div className="mb-5">
+            <div className="mb-5 flex items-center gap-2 flex-wrap">
               <StatusBadge status={selected.status || 'Normal'} />
+              {selected.isQuarantined && (
+                <span className="text-[11px] data-mono px-2.5 py-0.5 rounded-full bg-red-500/15 text-red-300 border border-red-500/35">
+                  Quarantined
+                </span>
+              )}
             </div>
 
             <div className="space-y-4">

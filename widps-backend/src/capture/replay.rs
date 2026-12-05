@@ -63,7 +63,8 @@ pub fn run_pcap_file(
         }
 
         if !loop_replay {
-            println!("[replay] Finished replaying {} (keeping web UI online)", path);
+            println!("[replay] Finished replaying {} (keeping web UI online in standby)", path);
+            runtime.set_capture_mode(CaptureMode::Idle);
             loop {
                 std::thread::sleep(Duration::from_secs(5));
             }

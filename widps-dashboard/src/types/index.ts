@@ -39,6 +39,7 @@ export interface AccessPoint {
   status: ApStatus;
   category?: string;
   randomizedMac?: boolean;
+  isQuarantined?: boolean;
   firstSeen: string;
   lastSeen: string;
   rssiHistory?: number[];

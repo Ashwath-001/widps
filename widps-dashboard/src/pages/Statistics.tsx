@@ -51,10 +51,14 @@ export default function Statistics() {
       channelCounts[ap.channel] = (channelCounts[ap.channel] || 0) + 1;
     });
 
-    return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 36, 44, 149].map((ch) => ({
-      channel: `Ch ${ch}`,
-      count: channelCounts[ch] || 0,
-    })).filter((c) => c.count > 0 || c.channel === 'Ch 1' || c.channel === 'Ch 6' || c.channel === 'Ch 11');
+    const baseChannels = new Set<number>([1, 6, 11, ...Object.keys(channelCounts).map(Number)]);
+    return Array.from(baseChannels)
+      .filter((ch) => Number.isFinite(ch) && ch > 0)
+      .sort((a, b) => a - b)
+      .map((ch) => ({
+        channel: `Ch ${ch}`,
+        count: channelCounts[ch] || 0,
+      }));
   }, [networks]);
 
   return (

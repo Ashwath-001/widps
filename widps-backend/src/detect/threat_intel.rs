@@ -306,6 +306,37 @@ impl ThreatIntelPlatform {
         self.known_ssids = ssids.to_vec();
     }
 
+    /// Clear accumulated runtime observations (e.g., on full capture reset).
+    pub fn clear(&mut self) {
+        self.records.clear();
+    }
+
+    fn prune_if_over_cap(&mut self, now: Instant) {
+        const MAX_INTEL_RECORDS: usize = 2048;
+        if self.records.len() < MAX_INTEL_RECORDS {
+            return;
+        }
+        // First drop transient neutral devices unseen for > 30m
+        self.records.retain(|_, r| {
+            r.admin_action.is_some()
+                || r.reputation < -20
+                || now.duration_since(r.last_seen).as_secs() < 1800
+        });
+        if self.records.len() >= MAX_INTEL_RECORDS {
+            let mut evictable: Vec<(String, Instant)> = self
+                .records
+                .iter()
+                .filter(|(_, r)| r.admin_action.is_none() && r.reputation >= -20)
+                .map(|(k, r)| (k.clone(), r.last_seen))
+                .collect();
+            evictable.sort_by_key(|(_, ts)| *ts);
+            let remove_n = self.records.len() - (MAX_INTEL_RECORDS * 3 / 4);
+            for (mac, _) in evictable.into_iter().take(remove_n) {
+                self.records.remove(&mac);
+            }
+        }
+    }
+
     /// Process a device observation — the main entry point.
     pub fn observe(
         &mut self,
@@ -320,8 +351,8 @@ impl ThreatIntelPlatform {
 
         let is_new = !self.records.contains_key(&mac_upper);
 
-        // If new, insert a fresh record first
         if is_new {
+            self.prune_if_over_cap(now);
             self.records.insert(mac_upper.clone(), IntelRecord::new(&mac_upper));
         }
 

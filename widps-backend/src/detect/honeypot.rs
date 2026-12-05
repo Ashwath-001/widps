@@ -231,6 +231,15 @@ impl HoneypotMonitor {
         self.known_deauth_sources.insert(mac.to_uppercase());
     }
 
+    /// Clear runtime honeypot correlation state on capture reset.
+    pub fn clear(&mut self) {
+        self.ssid_tracker.ssid_probes.clear();
+        self.known_macs.clear();
+        self.connections.clear();
+        self.suspected_rogue_operators.clear();
+        self.known_deauth_sources.clear();
+    }
+
     /// Check if a given SSID is one of our honeypot SSIDs
     pub fn is_honeypot_ssid(&self, ssid: &str) -> bool {
         self.ssid_tracker.is_honeypot_ssid(ssid)

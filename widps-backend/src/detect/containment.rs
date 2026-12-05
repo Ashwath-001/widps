@@ -190,6 +190,14 @@ impl ContainmentEngine {
         db.list_quarantines(now)
     }
 
+    pub fn active_mac_set(&self) -> std::collections::HashSet<String> {
+        self.list_quarantines()
+            .into_iter()
+            .filter(|q| q.active)
+            .map(|q| q.mac)
+            .collect()
+    }
+
     #[cfg(test)]
     pub fn active_count(&self) -> u32 {
         let now = chrono::Utc::now().timestamp();

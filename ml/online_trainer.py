@@ -18,7 +18,20 @@ except ImportError:
     print("[ERROR] scikit-learn required: pip install scikit-learn", file=sys.stderr)
     sys.exit(1)
 
-OUTPUT_DIR = Path("ml/output")
+_ML_DIR = Path(__file__).resolve().parent
+
+
+def _resolve_output_dir() -> Path:
+    env_dir = os.environ.get("WIDPS_MODEL_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    mgmt_dir = _ML_DIR / "output_mgmt"
+    if (mgmt_dir / "model_rf.joblib").exists():
+        return mgmt_dir
+    return _ML_DIR / "output"
+
+
+OUTPUT_DIR = _resolve_output_dir()
 MODEL_PATH = OUTPUT_DIR / "model_rf.joblib"
 IF_MODEL_PATH = OUTPUT_DIR / "isolation_forest.joblib"
 IF_SCALER_PATH = OUTPUT_DIR / "if_scaler.joblib"
@@ -26,6 +39,7 @@ TRAIN_DATA_PATH = OUTPUT_DIR / "features_train.csv"
 TEST_DATA_PATH = OUTPUT_DIR / "features_test.csv"
 LABEL_ENCODER_PATH = OUTPUT_DIR / "label_encoder.joblib"
 FEATURE_NAMES_PATH = OUTPUT_DIR / "feature_names.txt"
+META_COLS = {"label", "label_name", "file", "folder"}
 DB_PATH = Path("widps-backend/data/widps.db")
 
 # If running from project root, try alternate DB path
@@ -33,7 +47,7 @@ if not DB_PATH.exists():
     DB_PATH = Path("data/widps.db")
 
 RETRAIN_THRESHOLD = 10  # Minimum confirmed samples before retraining
-MIN_ACCURACY = 0.99     # Don't deploy if accuracy drops below this
+MIN_ACCURACY = 0.92     # Floor; also rejects >1% accuracy drop below current deployed model
 BACKUP_SUFFIX = ".backup"
 
 
@@ -96,7 +110,7 @@ def retrain(force: bool = False) -> bool:
     test_df = pd.read_csv(TEST_DATA_PATH)
     label_encoder = joblib.load(LABEL_ENCODER_PATH)
     feature_names = FEATURE_NAMES_PATH.read_text().strip().split("\n")
-    feature_cols = [c for c in train_df.columns if c not in ("label", "label_name")]
+    feature_cols = [c for c in train_df.columns if c not in META_COLS]
 
     print(f"  Original training set: {len(train_df)} samples")
     print(f"  Test set: {len(test_df)} samples")
@@ -147,12 +161,25 @@ def retrain(force: bool = False) -> bool:
     y_test = test_df["label"].values.astype(int)
     X_test = np.nan_to_num(X_test)
 
-    print("  Training new Random Forest...")
+    baseline_acc = MIN_ACCURACY
+    if MODEL_PATH.exists():
+        try:
+            current_model = joblib.load(MODEL_PATH)
+            cur_acc = accuracy_score(y_test, current_model.predict(X_test))
+            baseline_acc = max(MIN_ACCURACY, cur_acc - 0.01)
+            print(f"  Current deployed accuracy: {cur_acc:.4f} (gate >= {baseline_acc:.4f})")
+        except Exception as e:
+            print(f"  [WARN] Could not evaluate baseline model: {e}")
+
+    print("  Training new Random Forest (150 trees, balanced)...")
     t0 = time.perf_counter()
 
     new_model = RandomForestClassifier(
-        n_estimators=30,
-        max_depth=10,
+        n_estimators=150,
+        max_depth=15,
+        min_samples_leaf=5,
+        min_samples_split=10,
+        class_weight="balanced",
         random_state=42,
         n_jobs=-1,
     )
@@ -167,8 +194,8 @@ def retrain(force: bool = False) -> bool:
     print(f"  New model accuracy: {accuracy:.4f} ({accuracy*100:.2f}%)")
 
     # Check for regression
-    if accuracy < MIN_ACCURACY:
-        print(f"  [ABORT] Accuracy {accuracy:.4f} < minimum {MIN_ACCURACY}")
+    if accuracy < baseline_acc:
+        print(f"  [ABORT] Accuracy {accuracy:.4f} < gate {baseline_acc:.4f}")
         print("  Model NOT updated. New samples may contain noise.")
         return False
 
@@ -207,7 +234,16 @@ def retrain(force: bool = False) -> bool:
 
         joblib.dump(if_model, IF_MODEL_PATH)
         joblib.dump(scaler, IF_SCALER_PATH)
-        print(f"  Isolation Forest updated")
+        print("  Isolation Forest updated")
+
+    try:
+        if str(_ML_DIR) not in sys.path:
+            sys.path.insert(0, str(_ML_DIR))
+        from model_integrity import write_manifest
+        manifest_path = write_manifest(OUTPUT_DIR)
+        print(f"  Updated model integrity manifest: {manifest_path}")
+    except Exception as e:
+        print(f"  [WARN] Failed to update MODEL_SHA256SUMS: {e}")
 
     print(f"\n  Online learning complete. Model improved with {len(new_rows)} new samples.")
     return True

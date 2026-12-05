@@ -678,7 +678,14 @@ export default function Overview() {
                       </span>
                     </td>
                     <td className="py-2.5 px-2.5">
-                      <StatusBadge status={ap.status || 'Normal'} />
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <StatusBadge status={ap.status || 'Normal'} />
+                        {ap.isQuarantined && (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] data-mono font-semibold bg-red-500/15 text-red-300 border border-red-500/35">
+                            QUARANTINED
+                          </span>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -720,8 +727,13 @@ export default function Overview() {
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <StatusBadge status={selectedAp.status || 'Normal'} />
+              {selectedAp.isQuarantined && (
+                <span className="text-[11px] data-mono px-2.5 py-0.5 rounded-full bg-red-500/15 text-red-300 border border-red-500/35">
+                  Quarantined
+                </span>
+              )}
               <span className="text-xs px-2.5 py-0.5 rounded-full border border-[var(--color-border-soft)] text-[var(--color-text-secondary)]">
                 {selectedAp.category || 'ObservedAp'}
               </span>

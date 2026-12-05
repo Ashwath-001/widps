@@ -1,5 +1,6 @@
 import argparse
 import json
+import threading
 import time
 import os
 import sys
@@ -54,6 +55,8 @@ class WIDPSClassifier:
 
         self.frame_buffer = deque(maxlen=5000)
         self.window_start_time = None
+        self._buffer_lock = threading.Lock()
+        self._last_ingest_mono: float | None = None
 
         # SHAP explainability integration
         self.shap_explainer = None
@@ -171,19 +174,21 @@ class WIDPSClassifier:
 
         tfidf_vec = self.tfidf.transform([sentence]).toarray()
         stat_vec = self.extract_window_stats(frames).reshape(1, -1)
-        combined = np.hstack([stat_vec, tfidf_vec])
+        combined = np.nan_to_num(np.hstack([stat_vec, tfidf_vec]), nan=0.0, posinf=0.0, neginf=0.0)
 
-        prediction = self.model.predict(combined)[0]
         probabilities = self.model.predict_proba(combined)[0]
 
         inference_ms = (time.perf_counter() - t0) * 1000
 
-        label = self.label_encoder.inverse_transform([prediction])[0]
-        confidence = float(probabilities[prediction])
+        pred_idx = int(np.argmax(probabilities))
+        cls_code = self.model.classes_[pred_idx]
+        label = str(self.label_encoder.inverse_transform([cls_code])[0])
+        confidence = float(probabilities[pred_idx])
 
         prob_map = {}
-        for i, cls in enumerate(self.classes):
-            prob_map[cls] = round(float(probabilities[i]), 4)
+        for i, c in enumerate(self.model.classes_):
+            cls_name = str(self.label_encoder.inverse_transform([c])[0])
+            prob_map[cls_name] = round(float(probabilities[i]), 4)
 
         severity_weights = {
             "Normal": 0,
@@ -242,19 +247,7 @@ class WIDPSClassifier:
 
         return result
 
-    def process_frame_grouped(self, frame: dict) -> list[dict]:
-        """Buffers frames per-BSSID over 1s windows so multi-AP campus traffic isn't mixed."""
-        now = float(frame.get("timestamp", time.time()))
-        if self.window_start_time is None:
-            self.window_start_time = now
-
-        self.frame_buffer.append(frame)
-        if now - self.window_start_time < WINDOW_SIZE_SEC:
-            return []
-
-        window_frames = list(self.frame_buffer)
-        self.frame_buffer.clear()
-        self.window_start_time = now
+    def _score_window_frames(self, window_frames: list[dict], fallback_ts: float) -> list[dict]:
         if not window_frames:
             return []
 
@@ -269,7 +262,7 @@ class WIDPSClassifier:
             prev_t = None
             cleaned = []
             for item in group:
-                ts = float(item.get("timestamp", now))
+                ts = float(item.get("timestamp", fallback_ts))
                 copy = dict(item)
                 copy["inter_frame_time"] = max(0.0, ts - prev_t) if prev_t is not None else 0.0
                 prev_t = ts
@@ -278,6 +271,54 @@ class WIDPSClassifier:
             pred["bssid"] = bssid
             results.append(pred)
         return results
+
+    def flush_window(self, reset_to: float | None = None) -> list[dict]:
+        with self._buffer_lock:
+            if not self.frame_buffer:
+                self.window_start_time = reset_to
+                return []
+            window_frames = list(self.frame_buffer)
+            fallback_ts = float(window_frames[-1].get("timestamp", time.time()))
+            self.frame_buffer.clear()
+            self.window_start_time = reset_to
+            self._last_ingest_mono = None
+        return self._score_window_frames(window_frames, fallback_ts)
+
+    def flush_if_idle(self, idle_sec: float = 1.05) -> list[dict]:
+        with self._buffer_lock:
+            if not self.frame_buffer or self._last_ingest_mono is None:
+                return []
+            if (time.monotonic() - self._last_ingest_mono) < idle_sec:
+                return []
+            window_frames = list(self.frame_buffer)
+            fallback_ts = float(window_frames[-1].get("timestamp", time.time()))
+            self.frame_buffer.clear()
+            self.window_start_time = None
+            self._last_ingest_mono = None
+        return self._score_window_frames(window_frames, fallback_ts)
+
+    def process_frame_grouped(self, frame: dict) -> list[dict]:
+        """Buffers frames per-BSSID over 1s windows without mixing frames across quiet gaps."""
+        now = float(frame.get("timestamp", time.time()))
+        window_frames: list[dict] = []
+        with self._buffer_lock:
+            if self.window_start_time is None:
+                self.window_start_time = now
+            elif now < self.window_start_time:
+                # Clock/replay loop jumped backwards: flush old buffer first.
+                window_frames = list(self.frame_buffer)
+                self.frame_buffer.clear()
+                self.window_start_time = now
+            elif self.frame_buffer and (now - self.window_start_time >= WINDOW_SIZE_SEC):
+                # Completed 1s window: flush it cleanly BEFORE starting the next window with `frame`.
+                window_frames = list(self.frame_buffer)
+                self.frame_buffer.clear()
+                self.window_start_time = now
+
+            self.frame_buffer.append(frame)
+            self._last_ingest_mono = time.monotonic()
+
+        return self._score_window_frames(window_frames, now)
 
     def process_frame(self, frame: dict) -> dict | None:
         results = self.process_frame_grouped(frame)
@@ -552,32 +593,47 @@ def export_onnx():
     print(f"[Info]  Output: class label + probabilities")
 
 
-def stdin_mode():
-    classifier = WIDPSClassifier()
-    sys.stderr.write("[stdin] Ready. Send frame JSON per line.\n")
-    sys.stderr.flush()
-
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-
-        try:
-            frame = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-
-        results = classifier.process_frame_grouped(frame)
-        if not results:
-            continue
-
-        # Emit all non-Normal windows plus at most one Normal heartbeat so Rust sees active BSSIDs.
-        emitted = [r for r in results if r["label"] != "Normal"]
-        if not emitted:
-            emitted = [max(results, key=lambda r: r["frame_count"])]
+def _emit_results(results: list[dict], out_lock: threading.Lock) -> None:
+    if not results:
+        return
+    # Emit all non-Normal windows plus at most one Normal heartbeat so Rust sees active BSSIDs.
+    emitted = [r for r in results if r["label"] != "Normal"]
+    if not emitted:
+        emitted = [max(results, key=lambda r: r["frame_count"])]
+    with out_lock:
         for result in emitted:
             sys.stdout.write(json.dumps(result) + "\n")
         sys.stdout.flush()
+
+
+def stdin_mode():
+    classifier = WIDPSClassifier()
+    out_lock = threading.Lock()
+    stop_event = threading.Event()
+
+    def idle_flusher():
+        while not stop_event.wait(0.25):
+            _emit_results(classifier.flush_if_idle(1.05), out_lock)
+
+    threading.Thread(target=idle_flusher, name="widps-ml-flusher", daemon=True).start()
+    sys.stderr.write("[stdin] Ready. Send frame JSON per line.\n")
+    sys.stderr.flush()
+
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+
+            try:
+                frame = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+            _emit_results(classifier.process_frame_grouped(frame), out_lock)
+    finally:
+        stop_event.set()
+        _emit_results(classifier.flush_window(), out_lock)
 
 
 def benchmark():

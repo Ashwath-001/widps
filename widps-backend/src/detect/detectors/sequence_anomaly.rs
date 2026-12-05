@@ -56,7 +56,7 @@ impl SequenceAnomalyDetector {
         is_retry: bool,
         is_qos: bool,
         rssi: Option<i8>,
-    ) {
+    ) -> Option<f32> {
         let now = Instant::now();
 
         if now.duration_since(self.last_prune) > Duration::from_secs(60) {
@@ -75,7 +75,7 @@ impl SequenceAnomalyDetector {
                     device.anomaly_score += 0.5;
                 }
             }
-            return;
+            return None;
         }
 
         let stream_key = classify_stream(frame_type, is_qos);
@@ -103,15 +103,15 @@ impl SequenceAnomalyDetector {
         stream.frame_count += 1;
 
         if prev_seq == seq {
-            return;
+            return None;
         }
 
         if stream.frame_count < MIN_FRAMES_BEFORE_DETECTION {
-            return;
+            return None;
         }
 
         if elapsed > REBOOT_GAP {
-            return;
+            return None;
         }
 
         let (direction, distance) = seq_distance(prev_seq, seq);
@@ -184,11 +184,13 @@ impl SequenceAnomalyDetector {
                             frame_type_desc,
                         ),
                     );
+                    return Some(device.anomaly_score);
                 }
             }
         } else if device.anomaly_score > 0.0 && distance <= 5 && direction == SeqDirection::Forward {
             device.anomaly_score = (device.anomaly_score - 0.1).max(0.0);
         }
+        None
     }
 
     fn prune(&mut self, now: Instant) {

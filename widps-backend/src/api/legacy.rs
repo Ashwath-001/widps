@@ -21,6 +21,7 @@ pub enum CaptureMode {
     Live,
     Simulated,
     Error,
+    Idle,
 }
 
 impl CaptureMode {
@@ -30,6 +31,7 @@ impl CaptureMode {
             CaptureMode::Live => "live",
             CaptureMode::Simulated => "simulated",
             CaptureMode::Error => "error",
+            CaptureMode::Idle => "idle",
         }
     }
 }
@@ -45,6 +47,7 @@ pub struct RuntimeState {
     processed: std::sync::atomic::AtomicU64,
     ml_dropped: std::sync::atomic::AtomicU64,
     ml_restarts: std::sync::atomic::AtomicU64,
+    reset_epoch: std::sync::atomic::AtomicU64,
 }
 
 /// Counters for the capture -> processing -> ML pipeline (frames since start).
@@ -73,7 +76,14 @@ impl RuntimeState {
             processed: AtomicU64::new(0),
             ml_dropped: AtomicU64::new(0),
             ml_restarts: AtomicU64::new(0),
+            reset_epoch: AtomicU64::new(0),
         }
+    }
+    pub fn bump_reset_epoch(&self) {
+        self.reset_epoch.fetch_add(1, Ordering::Release);
+    }
+    pub fn reset_epoch(&self) -> u64 {
+        self.reset_epoch.load(Ordering::Acquire)
     }
     pub fn note_captured(&self) {
         self.captured.fetch_add(1, Ordering::Relaxed);
@@ -114,6 +124,7 @@ impl RuntimeState {
             1 => CaptureMode::Live,
             2 => CaptureMode::Simulated,
             3 => CaptureMode::Error,
+            4 => CaptureMode::Idle,
             _ => CaptureMode::Starting,
         }
     }
@@ -181,6 +192,7 @@ pub struct ScannedAp {
     pub status: String,
     pub category: String,
     pub randomized_mac: bool,
+    pub is_quarantined: bool,
     pub first_seen: String,
     pub last_seen: String,
     /// Last 20 RSSI readings for sparkline visualization
@@ -303,6 +315,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
             }
         }
         "/api/networks" | "/api/aps" => {
+            let active_q = containment.active_mac_set();
             let tracker = client_tracker.lock().unwrap();
             let list: Vec<ScannedAp> = {
                 let store = ap_store.lock().unwrap();
@@ -311,6 +324,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                     .cloned()
                     .map(|mut ap| {
                         ap.client_count = tracker.clients_for_bssid(&ap.bssid);
+                        ap.is_quarantined = active_q.contains(&ap.bssid.to_ascii_uppercase());
                         ap
                     })
                     .collect()
@@ -341,8 +355,9 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                 detection_engine_status: match mode {
                     CaptureMode::Live => "Running (live capture)".into(),
                     CaptureMode::Simulated => "Simulated data (no monitor interface)".into(),
-                    CaptureMode::Starting => "Starting".into(),
+                    CaptureMode::Starting => "Starting / Waiting for monitor adapter".into(),
                     CaptureMode::Error => "Capture error: monitor interface lost, reopening".into(),
+                    CaptureMode::Idle => "Replay complete (standby)".into(),
                 },
                 pipeline: runtime.pipeline_stats(),
                 sse_subscribers: subs,
@@ -836,6 +851,17 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                             client_tracker.lock().unwrap().clear();
                             threat_scorer.lock().unwrap().clear();
                             traffic_history.lock().unwrap().clear();
+                            if let Ok(guard) = crate::detect::threat_intel::SHARED_INTEL.lock() {
+                                if let Some(ref ti) = *guard {
+                                    ti.lock().unwrap().clear();
+                                }
+                            }
+                            if let Ok(guard) = crate::detect::honeypot::SHARED_MONITOR.lock() {
+                                if let Some(ref hm) = *guard {
+                                    hm.lock().unwrap().clear();
+                                }
+                            }
+                            runtime.bump_reset_epoch();
                             let _ = std::fs::remove_file(crate::store::alert::alerts_jsonl_path());
                             let _ = std::fs::write("widps_networks.json", "[]");
                             (200, serde_json::json!({"status": "reset", "cleared": counts}).to_string())

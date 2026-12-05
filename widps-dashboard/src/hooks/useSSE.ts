@@ -198,14 +198,28 @@ export function useSSEAlerts(): {
         es.close();
         eventSourceRef.current = null;
 
-        // Exponential backoff reconnect
-        reconnectAttemptRef.current++;
-        const delay = Math.min(1000 * Math.pow(2, reconnectAttemptRef.current), 30000);
-        console.log(`[SSE] Disconnected. Reconnecting in ${delay}ms (attempt ${reconnectAttemptRef.current})`);
-
-        reconnectTimeoutRef.current = setTimeout(() => {
-          if (mountedRef.current) connect();
-        }, delay);
+        // Probe session validity so expired sessions return to Login cleanly instead of spinning SSE retries
+        fetch('/api/auth/session', { headers: { 'X-WIDPS-Background': '1' } })
+          .then((res) => {
+            if (!mountedRef.current) return;
+            if (res.status === 401) {
+              window.dispatchEvent(new CustomEvent('widps:unauthorized', { detail: 'expired' }));
+              return;
+            }
+            reconnectAttemptRef.current++;
+            const delay = Math.min(1000 * Math.pow(2, reconnectAttemptRef.current), 30000);
+            reconnectTimeoutRef.current = setTimeout(() => {
+              if (mountedRef.current) connect();
+            }, delay);
+          })
+          .catch(() => {
+            if (!mountedRef.current) return;
+            reconnectAttemptRef.current++;
+            const delay = Math.min(1000 * Math.pow(2, reconnectAttemptRef.current), 30000);
+            reconnectTimeoutRef.current = setTimeout(() => {
+              if (mountedRef.current) connect();
+            }, delay);
+          });
       };
     } catch (e) {
       setStatus('error');

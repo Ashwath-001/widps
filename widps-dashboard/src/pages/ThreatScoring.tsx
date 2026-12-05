@@ -23,6 +23,7 @@ interface ThreatProfile {
   correlation_active: boolean;
   distinct_sources: string[];
   attack_vector: string;
+  attack_tactic?: string;
 }
 
 async function fetchThreats(): Promise<ThreatProfile[]> {
@@ -173,6 +174,11 @@ export default function ThreatScoring() {
                     <p className="text-[10px] text-[var(--color-text-muted)] mt-0.5">
                       Vector: {t.attack_vector} • Alerts: {t.alert_count} • Since: {t.first_seen}
                     </p>
+                    {t.attack_tactic && (
+                      <p className="text-[10px] text-amber-300/90 mt-0.5 font-medium">
+                        {t.attack_tactic}
+                      </p>
+                    )}
                   </div>
 
                   {/* CVSS badge */}

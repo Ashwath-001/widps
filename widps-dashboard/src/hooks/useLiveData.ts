@@ -3,9 +3,7 @@ import type { AccessPoint, AlertItem, LiveFeedItem, SystemStatus, TrafficPoint }
 import { fetchAlerts, type AlertV1 } from '../lib/alertsApi';
 import { markBackendOk } from '../lib/health';
 import {
-  alerts as initialAlerts,
   systemStatus as initialSystemStatus,
-  generateTrafficHistory,
 } from '../data/mockData';
 
 // Re-export SSE hook for components that want real-time push
@@ -204,7 +202,7 @@ export function toAlertItem(a: AlertV1): AlertItem {
 
 /** Newest first, keyed by the database id. */
 export function useLiveAlerts(pollMs = 2000): AlertItem[] {
-  const [alerts, setAlerts] = useState<AlertItem[]>(initialAlerts);
+  const [alerts, setAlerts] = useState<AlertItem[]>([]);
 
   useSequentialPoll(
     () => fetchAlerts(200),
@@ -292,7 +290,11 @@ export function useLiveFeed(): LiveFeedItem[] {
       }
 
       if (newItems.length > 0) {
-        setFeed((prev) => [...newItems, ...prev].slice(0, 30));
+        setFeed((prev) => {
+          const recentTitles = new Set(prev.slice(0, 10).map((p) => p.message));
+          const unique = newItems.filter((item) => !recentTitles.has(item.message));
+          return unique.length > 0 ? [...unique, ...prev].slice(0, 30) : prev;
+        });
       }
     },
     2000,
@@ -330,12 +332,12 @@ export function useSystemStatus(): SystemStatus {
 }
 
 export function useTrafficHistory(): TrafficPoint[] {
-  const [traffic, setTraffic] = useState<TrafficPoint[]>(() => generateTrafficHistory(30));
+  const [traffic, setTraffic] = useState<TrafficPoint[]>([]);
 
   useSequentialPoll(
     () => fetchApi<any[]>('/api/traffic'),
     (data) => {
-      if (Array.isArray(data) && data.length > 0) {
+      if (Array.isArray(data)) {
         const points: TrafficPoint[] = data.map((d) => ({
           t: d.timestamp || '',
           beacon: d.beacon || 0,

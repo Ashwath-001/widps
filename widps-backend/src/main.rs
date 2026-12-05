@@ -34,7 +34,7 @@ use threat_scorer::ThreatScorer;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use whitelist::Whitelist;
 
 const DEFAULT_IFACE: &str = "wlan1mon";
@@ -125,6 +125,54 @@ fn maybe_auto_quarantine(
             None,
             "auto_policy",
         );
+    }
+}
+
+const MAX_AP_STORE: usize = 1024;
+const AP_STALE_SECS: u64 = 1800;
+
+fn prune_ap_store(
+    ap_store: &SharedApStore,
+    ap_last_seen: &mut HashMap<String, Instant>,
+    seen_aps: &mut HashSet<String>,
+    now: Instant,
+) {
+    let mut removed_bssids: Vec<String> = Vec::new();
+    {
+        let mut store = ap_store.lock().unwrap_or_else(|e| e.into_inner());
+        store.retain(|bssid, ap| {
+            let keep = ap.category == "AuthorizedInfra"
+                || ap.status != "Normal"
+                || ap_last_seen
+                    .get(bssid)
+                    .is_some_and(|ts| now.duration_since(*ts).as_secs() < AP_STALE_SECS);
+            if !keep {
+                removed_bssids.push(bssid.clone());
+            }
+            keep
+        });
+        if store.len() > MAX_AP_STORE {
+            let mut candidates: Vec<(String, Instant)> = store
+                .iter()
+                .filter(|(_, ap)| ap.category != "AuthorizedInfra" && ap.status == "Normal")
+                .map(|(b, _)| (b.clone(), ap_last_seen.get(b).copied().unwrap_or(now)))
+                .collect();
+            candidates.sort_by_key(|(_, ts)| *ts);
+            let drop_n = store.len().saturating_sub(MAX_AP_STORE * 3 / 4);
+            for (bssid, _) in candidates.into_iter().take(drop_n) {
+                store.remove(&bssid);
+                removed_bssids.push(bssid);
+            }
+        }
+    }
+    for b in &removed_bssids {
+        ap_last_seen.remove(b);
+    }
+    if seen_aps.len() > MAX_AP_STORE * 2 {
+        seen_aps.retain(|k| {
+            k.rsplit_once('|')
+                .is_some_and(|(_, bssid)| ap_last_seen.contains_key(bssid))
+        });
     }
 }
 
@@ -378,8 +426,9 @@ fn main() {
         legacy::CaptureMode::Simulated
     });
 
-    if replay_path.is_some() || cap_opt.is_some() {
-        if cap_opt.is_some() {
+    let sim_attacks = std::env::var("WIDPS_SIMULATE_ATTACKS").as_deref() == Ok("1");
+    if replay_path.is_some() || cap_opt.is_some() || !sim_attacks {
+        if replay_path.is_none() {
             channel_hopper::spawn(
                 iface.clone(),
                 Arc::clone(&current_channel),
@@ -401,21 +450,57 @@ fn main() {
         let mut fingerprint_store = FingerprintStore::new();
         let mut ml_gate = ml_bridge::PredictionGate::new();
         let mut blacklist_watch = passive_block::BlacklistWatch::new(passive_block::REALERT_INTERVAL);
+        let mut quarantine_watch = passive_block::BlacklistWatch::new(passive_block::REALERT_INTERVAL);
         let mut ml_attribution = ml_bridge::WindowAttribution::new();
         let mut ml_frame_timer = ml_bridge::InterFrameTimer::new();
+        let mut ap_last_seen: HashMap<String, Instant> = HashMap::new();
+        let mut last_ap_prune = Instant::now();
+        let mut cached_quarantines: HashSet<String> = HashSet::new();
+        let mut last_q_refresh = Instant::now() - Duration::from_secs(10);
 
         if let Some(ref rp) = replay_path {
             println!("WIDPS Offline PCAP Replay Started on {} (loop={})", rp, replay_loop);
-        } else {
+        } else if cap_opt.is_some() {
             println!("WIDPS Hardware Scanner Started on {} (monitor mode active)", iface);
+        } else {
+            println!("[WIDPS] Interface {} not available at startup. Watching for hot-plug attachment...", iface);
         }
 
         let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<capture::CapturedFrame>(capture::FRAME_QUEUE_CAPACITY);
         let (cap_channel, cap_runtime, proc_runtime) = (Arc::clone(&current_channel), Arc::clone(&runtime), Arc::clone(&runtime));
         let proc_containment = Arc::clone(&containment);
+        let mut last_reset_epoch = proc_runtime.reset_epoch();
         // Detection runs on its own thread so a slow detector, lock or disk write never stalls libpcap.
         let processor = std::thread::Builder::new().name("widps-processor".into()).spawn(move || {
         for captured in frame_rx {
+            let cur_epoch = proc_runtime.reset_epoch();
+            if cur_epoch != last_reset_epoch {
+                last_reset_epoch = cur_epoch;
+                seen_aps.clear();
+                known_ssids_live.clear();
+                ap_last_seen.clear();
+                rogue_detector = RogueApDetector::new();
+                deauth_detector = DeauthFloodDetector::new();
+                eapol_detector = EapolDetector::new();
+                karma_detector = KarmaDetector::new();
+                sequence_detector = SequenceAnomalyDetector::new();
+                probe_flood_detector = ProbeFloodDetector::new();
+                beacon_flood_detector = BeaconFloodDetector::new();
+                auth_flood_detector = AuthFloodDetector::new();
+                fingerprint_store = FingerprintStore::new();
+                blacklist_watch = passive_block::BlacklistWatch::new(passive_block::REALERT_INTERVAL);
+                quarantine_watch = passive_block::BlacklistWatch::new(passive_block::REALERT_INTERVAL);
+                let _ = ml_attribution.take_dominant();
+                log_info!("processor", "Cleared runtime detector state after capture reset");
+            }
+            if last_q_refresh.elapsed() >= Duration::from_secs(2) {
+                cached_quarantines = proc_containment.active_mac_set();
+                last_q_refresh = Instant::now();
+            }
+            if last_ap_prune.elapsed() >= Duration::from_secs(60) {
+                last_ap_prune = Instant::now();
+                prune_ap_store(&ap_store, &mut ap_last_seen, &mut seen_aps, last_ap_prune);
+            }
             proc_runtime.note_processed();
             let data: &[u8] = &captured.data;
             let channel = captured.channel;
@@ -526,10 +611,12 @@ fn main() {
                             status: if is_rogue { "Malicious".into() } else { "Normal".into() },
                             category: cat.to_string(),
                             randomized_mac,
+                            is_quarantined: false,
                             first_seen: now_str.clone(),
                             last_seen: now_str.clone(),
                             rssi_history: Vec::with_capacity(20),
                         });
+                        ap_last_seen.insert(parsed.bssid.clone(), Instant::now());
 
                         if (!ssid.is_empty() && ssid != "<hidden>" && !ssid.starts_with("<unresolved")) || entry.ssid == "<hidden>" || entry.ssid.starts_with("<unresolved") {
                             entry.ssid = ssid.clone();
@@ -624,7 +711,14 @@ fn main() {
                         mark_ap_threat(&ap_store, &parsed.bssid, "Suspicious");
                     }
                     if let Some(seq) = parsed.seq_num {
-                        sequence_detector.process(&parsed.bssid, seq, FrameType::Beacon, "Beacon", Some(&ssid), parsed.retry, parsed.is_qos, parsed.rssi);
+                        if let Some(seq_score) = sequence_detector.process(&parsed.bssid, seq, FrameType::Beacon, "Beacon", Some(&ssid), parsed.retry, parsed.is_qos, parsed.rssi) {
+                            threat_scorer.lock().unwrap().add_evidence(
+                                &parsed.bssid, Some(&ssid), "sequence_anomaly", 25.0,
+                                &format!("802.11 sequence number spoofing detected (anomaly {:.1})", seq_score),
+                            );
+                            mark_ap_threat(&ap_store, &parsed.bssid, "Suspicious");
+                            maybe_auto_quarantine(&parsed.bssid, "sequence_anomaly", "802.11 sequence anomaly threshold exceeded", &threat_scorer, &proc_containment);
+                        }
                     }
                 }
                 FrameType::ProbeResponse => {
@@ -655,10 +749,12 @@ fn main() {
                             status: if is_karma { "Malicious".into() } else { "Normal".into() },
                             category: cat.to_string(),
                             randomized_mac,
+                            is_quarantined: false,
                             first_seen: now_str.clone(),
                             last_seen: now_str.clone(),
                             rssi_history: Vec::with_capacity(20),
                         });
+                        ap_last_seen.insert(parsed.bssid.clone(), Instant::now());
 
                         if (!ssid.is_empty() && ssid != "<hidden>" && !ssid.starts_with("<unresolved")) || entry.ssid == "<hidden>" || entry.ssid.starts_with("<unresolved") {
                             entry.ssid = ssid.clone();
@@ -702,7 +798,14 @@ fn main() {
                         client_tracker.lock().unwrap().record_association(&parsed.dst, &parsed.bssid, Some(&ssid), channel, parsed.rssi);
                     }
                     if let Some(seq) = parsed.seq_num {
-                        sequence_detector.process(&parsed.bssid, seq, FrameType::ProbeResponse, "ProbeResponse", Some(&ssid), parsed.retry, parsed.is_qos, parsed.rssi);
+                        if let Some(seq_score) = sequence_detector.process(&parsed.bssid, seq, FrameType::ProbeResponse, "ProbeResponse", Some(&ssid), parsed.retry, parsed.is_qos, parsed.rssi) {
+                            threat_scorer.lock().unwrap().add_evidence(
+                                &parsed.bssid, Some(&ssid), "sequence_anomaly", 25.0,
+                                &format!("ProbeResponse sequence anomaly detected (anomaly {:.1})", seq_score),
+                            );
+                            mark_ap_threat(&ap_store, &parsed.bssid, "Suspicious");
+                            maybe_auto_quarantine(&parsed.bssid, "sequence_anomaly", "802.11 sequence anomaly threshold exceeded", &threat_scorer, &proc_containment);
+                        }
                     }
                 }
                 FrameType::ProbeRequest => {
@@ -715,7 +818,12 @@ fn main() {
                         );
                     }
                     if let Some(seq) = parsed.seq_num {
-                        sequence_detector.process(&parsed.src, seq, FrameType::ProbeRequest, "ProbeRequest", parsed.ssid.as_deref(), parsed.retry, parsed.is_qos, parsed.rssi);
+                        if let Some(seq_score) = sequence_detector.process(&parsed.src, seq, FrameType::ProbeRequest, "ProbeRequest", parsed.ssid.as_deref(), parsed.retry, parsed.is_qos, parsed.rssi) {
+                            threat_scorer.lock().unwrap().add_evidence(
+                                &parsed.src, parsed.ssid.as_deref(), "sequence_anomaly", 20.0,
+                                &format!("ProbeRequest sequence anomaly detected (anomaly {:.1})", seq_score),
+                            );
+                        }
                     }
                     if config_flags.client_tracking_enabled.load(Ordering::Relaxed) {
                         client_tracker.lock().unwrap().record_probe(&parsed.src, &ssid_str, channel, parsed.rssi);
@@ -769,7 +877,13 @@ fn main() {
                         }
                     }
                     if let Some(seq) = parsed.seq_num {
-                        sequence_detector.process(&parsed.bssid, seq, FrameType::Deauth, "Deauth/Disassoc", None, parsed.retry, parsed.is_qos, parsed.rssi);
+                        if let Some(seq_score) = sequence_detector.process(&parsed.bssid, seq, FrameType::Deauth, "Deauth/Disassoc", None, parsed.retry, parsed.is_qos, parsed.rssi) {
+                            threat_scorer.lock().unwrap().add_evidence(
+                                &parsed.bssid, None, "sequence_anomaly", 25.0,
+                                &format!("Deauth sequence anomaly detected (anomaly {:.1})", seq_score),
+                            );
+                            mark_ap_threat(&ap_store, &parsed.bssid, "Suspicious");
+                        }
                     }
                     if config_flags.client_tracking_enabled.load(Ordering::Relaxed) {
                         client_tracker.lock().unwrap().record_deauth_victim(&parsed.dst);
@@ -794,7 +908,12 @@ fn main() {
                         mark_ap_threat(&ap_store, &parsed.bssid, "Suspicious");
                     }
                     if let Some(seq) = parsed.seq_num {
-                        sequence_detector.process(&parsed.src, seq, FrameType::Auth, "Auth/Assoc", None, parsed.retry, parsed.is_qos, parsed.rssi);
+                        if let Some(seq_score) = sequence_detector.process(&parsed.src, seq, FrameType::Auth, "Auth/Assoc", None, parsed.retry, parsed.is_qos, parsed.rssi) {
+                            threat_scorer.lock().unwrap().add_evidence(
+                                &parsed.src, None, "sequence_anomaly", 20.0,
+                                &format!("Auth/Assoc sequence anomaly detected (anomaly {:.1})", seq_score),
+                            );
+                        }
                     }
                 }
                 FrameType::Other => {
@@ -803,6 +922,35 @@ fn main() {
             }
 
             karma_detector.flush_pending();
+
+            // Active quarantine watch: alert (rate-limited) if an already-quarantined transmitter stays active.
+            if !cached_quarantines.is_empty() {
+                let mut q_hits: Vec<String> = [&parsed.src, &parsed.bssid]
+                    .iter()
+                    .map(|m| m.to_ascii_uppercase())
+                    .filter(|m| cached_quarantines.contains(m))
+                    .collect();
+                q_hits.dedup();
+                for mac in q_hits {
+                    if quarantine_watch.should_alert(&mac, Instant::now()) {
+                        log_warn!("containment_watch", "Quarantined transmitter active on air", "mac" => mac.clone(), "channel" => channel);
+                        alert::fire_from(
+                            "containment_watch",
+                            Some(&mac),
+                            alert::Severity::High,
+                            "Quarantined Device Active on Air",
+                            &format!(
+                                "Quarantined MAC {} transmitted {:?} on channel {} (BSSID {}, RSSI {}). Verify upstream AP/NAC enforcement.",
+                                mac,
+                                parsed.frame_type,
+                                channel,
+                                parsed.bssid,
+                                parsed.rssi.map(|r| format!("{} dBm", r)).unwrap_or_else(|| "?".into())
+                            ),
+                        );
+                    }
+                }
+            }
 
             // Passive blocking: alert (rate-limited) when a blacklisted transmitter or BSSID is active.
             if config_flags.passive_blocking_enabled.load(Ordering::Relaxed) {
@@ -856,12 +1004,21 @@ fn main() {
             capture::replay::run_pcap_file(rp, replay_loop, frame_tx, cap_channel, cap_runtime);
         } else if let Some(cap) = cap_opt {
             capture::run(&iface, cap, frame_tx, cap_channel, cap_runtime);
+        } else {
+            // Wait for hot-plug monitor interface attachment, then begin live capture.
+            let cap = loop {
+                std::thread::sleep(Duration::from_secs(3));
+                if let Some(c) = capture::open_monitor(&iface) {
+                    log_info!("capture", "Monitor interface attached dynamically", "interface" => iface.as_str());
+                    cap_runtime.set_capture_mode(legacy::CaptureMode::Live);
+                    break c;
+                }
+            };
+            capture::run(&iface, cap, frame_tx, cap_channel, cap_runtime);
         }
         let _ = processor.join();
     } else {
-        let sim_attacks = std::env::var("WIDPS_SIMULATE_ATTACKS").as_deref() == Ok("1");
-        if sim_attacks {
-            println!("[WIDPS] Interface {} not available. WIDPS_SIMULATE_ATTACKS=1 -> starting attack simulator...", iface);
+        println!("[WIDPS] Interface {} not available. WIDPS_SIMULATE_ATTACKS=1 -> starting attack simulator...", iface);
             let initial_sim_aps = vec![
               ("CollegeWiFi", "AA:BB:CC:DD:EE:FF", 6, -42, "Cisco Systems", "WPA2-Enterprise"),
               ("CollegeWiFi-5G", "AA:BB:CC:DD:EE:00", 44, -55, "Cisco Systems", "WPA2-Enterprise"),
@@ -888,6 +1045,7 @@ fn main() {
                         status: if ssid.contains("Free") { "Suspicious".into() } else { "Normal".into() },
                         category: if ssid.contains("Free") { "RogueThreat".into() } else { "AuthorizedInfra".into() },
                         randomized_mac: client_tracker::is_randomized_mac(bssid),
+                        is_quarantined: false,
                         first_seen: now_str.clone(),
                         last_seen: now_str.clone(),
                         rssi_history: vec![rssi],
@@ -944,11 +1102,5 @@ fn main() {
                     }
                 }
             }
-        } else {
-            println!("[WIDPS] Interface {} not available on host. Sensor standing by with zero synthetic alerts (set WIDPS_SIMULATE_ATTACKS=1 for demo alerts).", iface);
-            loop {
-                std::thread::sleep(Duration::from_secs(5));
-            }
         }
     }
-}
