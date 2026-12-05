@@ -377,41 +377,11 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
             (200, serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into()))
         }
         "/api/ai/accuracy" => {
-            static EVAL_CACHE: std::sync::OnceLock<Mutex<Option<(std::time::Instant, u16, String)>>> = std::sync::OnceLock::new();
-            let cache = EVAL_CACHE.get_or_init(|| Mutex::new(None));
-            if let Ok(guard) = cache.lock() {
-                if let Some((ts, st, ref body)) = *guard {
-                    if ts.elapsed() < std::time::Duration::from_secs(60) {
-                        return ApiResponse::json(st, body.clone());
-                    }
-                }
+            // Cached evaluation of the model in use (written at training time); never runs Python per request.
+            match crate::ml::bridge::load_evaluation(&crate::ml::bridge::model_dir()) {
+                Ok(v) => (200, v.to_string()),
+                Err(e) => (404, serde_json::json!({"error": e}).to_string()),
             }
-            // Run inference.py --evaluate-json and return confusion matrix
-            let (python, script) = crate::ml::bridge::MlBridge::resolve_ml_paths();
-            let _ = std::fs::create_dir_all("/tmp/widps-matplotlib");
-            let output = std::process::Command::new(&python)
-                .env("MPLCONFIGDIR", "/tmp/widps-matplotlib")
-                .args(&[script.as_str(), "--evaluate-json"])
-                .output();
-            let res = match output {
-                Ok(o) if o.status.success() => {
-                    let json_str = String::from_utf8_lossy(&o.stdout).to_string();
-                    (200, json_str)
-                }
-                Ok(o) => {
-                    let err = String::from_utf8_lossy(&o.stderr).to_string();
-                    (500, format!("{{\"error\":\"evaluation failed\",\"detail\":\"{}\"}}", err.replace('"', "\\\"").chars().take(200).collect::<String>()))
-                }
-                Err(e) => {
-                    (500, format!("{{\"error\":\"failed to spawn python\",\"detail\":\"{}\"}}", e))
-                }
-            };
-            if res.0 == 200 {
-                if let Ok(mut guard) = cache.lock() {
-                    *guard = Some((std::time::Instant::now(), res.0, res.1.clone()));
-                }
-            }
-            res
         }
         "/api/threats" => {
             let scorer = threat_scorer.lock().unwrap();

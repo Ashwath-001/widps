@@ -60,7 +60,12 @@ class WIDPSClassifier:
         if enable_shap:
             try:
                 from shap_explainer import ShapExplainer
-                self.shap_explainer = ShapExplainer(model_dir=OUTPUT_DIR)
+                self.shap_explainer = ShapExplainer(
+                    model=self.model,
+                    label_encoder=self.label_encoder,
+                    feature_names=self.feature_names,
+                    model_dir=OUTPUT_DIR,
+                )
                 sys.stderr.write("[Model] SHAP explainer loaded successfully\n")
             except ImportError:
                 sys.stderr.write("[Model] SHAP not available (install: pip install shap)\n")
@@ -209,6 +214,7 @@ class WIDPSClassifier:
                     "top_features": explanation["top_features"],
                     "base_value": explanation["base_value"],
                     "explain_ms": explanation["explain_ms"],
+                    "model_dir": str(OUTPUT_DIR),
                 }
             except Exception as e:
                 sys.stderr.write(f"[SHAP-warn] Explanation failed: {e}\n")

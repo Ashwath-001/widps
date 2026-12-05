@@ -37,11 +37,122 @@ pub struct MlPrediction {
     pub frame_count: u32,
     #[serde(default)]
     pub bssid: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probabilities: Option<serde_json::Value>,
+    /// SHAP attribution for the predicted label (attached by inference.py for confident attack predictions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shap_explanation: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation_forest: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zero_day: Option<bool>,
     /// Monotonic id assigned by the reader thread when a prediction arrives.
     #[serde(default)]
     pub seq: u64,
+}
+
+/// Directory with the model the sensor serves; the same value is passed to the Python process.
+pub fn model_dir() -> std::path::PathBuf {
+    if let Ok(v) = std::env::var("WIDPS_MODEL_DIR") {
+        if !v.trim().is_empty() {
+            return std::path::PathBuf::from(v);
+        }
+    }
+    for candidate in ["ml/output_mgmt", "../ml/output_mgmt"] {
+        let p = std::path::Path::new(candidate);
+        if p.join("eval_report.json").exists() || p.join("model_rf.joblib").exists() {
+            return p.to_path_buf();
+        }
+    }
+    for candidate in ["ml/output", "../ml/output"] {
+        let p = std::path::Path::new(candidate);
+        if p.exists() {
+            return p.to_path_buf();
+        }
+    }
+    std::path::PathBuf::from("ml/output")
+}
+
+/// Stores a prediction and, when present, its SHAP explanation. Returns (prediction id, explanation id).
+pub fn persist_prediction(
+    db: &crate::store::db::Database,
+    pred: &MlPrediction,
+    bssid: Option<&str>,
+) -> (Option<i64>, Option<i64>) {
+    let pid = db.insert_ml_prediction(
+        &pred.label,
+        pred.confidence,
+        pred.threat_score,
+        pred.frame_count,
+        bssid,
+    );
+    let sid = match (&pred.shap_explanation, pid) {
+        (Some(exp), Some(pid)) => {
+            let top = exp
+                .get("top_features")
+                .cloned()
+                .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+            db.insert_shap_explanation(&crate::store::db::NewExplanation {
+                prediction_id: pid,
+                bssid,
+                label: &pred.label,
+                confidence: pred.confidence,
+                top_features_json: &top.to_string(),
+                full_json: &exp.to_string(),
+                base_value: exp.get("base_value").and_then(|v| v.as_f64()),
+                explain_ms: exp.get("explain_ms").and_then(|v| v.as_f64()),
+                model_dir: exp.get("model_dir").and_then(|v| v.as_str()),
+            })
+        }
+        _ => None,
+    };
+    (pid, sid)
+}
+
+/// The cached evaluation written by ml/train_mgmt_eval.py, reshaped for the dashboard.
+pub fn load_evaluation(dir: &std::path::Path) -> Result<serde_json::Value, String> {
+    let path = dir.join("eval_report.json");
+    let text = std::fs::read_to_string(&path).map_err(|_| {
+        format!(
+            "no evaluation report at {} (run ml/train_mgmt_eval.py for this model directory)",
+            path.display()
+        )
+    })?;
+    let r: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {}", path.display(), e))?;
+    let h = &r["holdout_unseen_files"];
+    if !h["confusion_matrix"].is_array() || !h["labels"].is_array() {
+        return Err(format!("{} has no hold-out confusion matrix", path.display()));
+    }
+    let mut out = serde_json::json!({
+        "source": path.display().to_string(),
+        "model_dir": dir.display().to_string(),
+        "method": "Hold-out on capture files never seen in training (whole files in train or test); management frames only; 1 s windows",
+        "accuracy": h["accuracy"],
+        "f1_macro": h["f1_macro"],
+        "labels": h["labels"],
+        "matrix": h["confusion_matrix"],
+        "per_class": h["per_class"],
+        "total_samples": r["test_windows"],
+        "train_windows": r["train_windows"],
+        "test_windows": r["test_windows"],
+        "train_files": r["train_files"],
+        "test_files": r["test_files"],
+        "grouped_cv": r["grouped_cv"],
+        "rules_baseline": r["rules_baseline"],
+    });
+    if let Ok(extra) = std::fs::read_to_string(dir.join("paper_results_mgmt.json")) {
+        if let Ok(x) = serde_json::from_str::<serde_json::Value>(&extra) {
+            out["ablation"] = x["ablation"].clone();
+            out["isolation_forest"] = x["isolation_forest"].clone();
+            out["split_seeds"] = serde_json::json!({
+                "accuracy_min": x["split_seeds"]["accuracy_min"],
+                "accuracy_max": x["split_seeds"]["accuracy_max"],
+                "f1_macro_min": x["split_seeds"]["f1_macro_min"],
+                "f1_macro_max": x["split_seeds"]["f1_macro_max"],
+            });
+        }
+    }
+    Ok(out)
 }
 
 pub type SharedPrediction = Arc<Mutex<Option<MlPrediction>>>;
@@ -93,6 +204,7 @@ impl MlBridge {
                 let mut c = Command::new(&py);
                 let _ = std::fs::create_dir_all("/tmp/widps-matplotlib");
                 c.env("MPLCONFIGDIR", "/tmp/widps-matplotlib");
+                c.env("WIDPS_MODEL_DIR", model_dir());
                 c.args([script.as_str(), "--stdin"]);
                 c
             },
@@ -342,7 +454,10 @@ mod tests {
             inference_ms: 1.0,
             frame_count: 100,
             bssid: None,
+            probabilities: None,
             shap_explanation: None,
+            isolation_forest: None,
+            zero_day: None,
             seq,
         }
     }
@@ -492,6 +607,57 @@ mod tests {
             bridge.send_frame(&frame());
         }
         assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn prediction_with_shap_and_isolation_forest_round_trips() {
+        let line = r#"{"label":"Deauth_Flood","confidence":0.98,"threat_score":83,"inference_ms":9.1,"frame_count":61,
+            "probabilities":{"Deauth_Flood":0.98,"Normal":0.02},
+            "shap_explanation":{"top_features":[{"feature":"deauth_disassoc_ratio","readable":"deauth disassoc ratio","shap_value":0.0557,
+              "feature_value":0.9,"contribution_pct":11.2,"direction":"supports"}],"base_value":0.17,"explain_ms":32.0,"model_dir":"ml/output_mgmt"},
+            "isolation_forest":{"is_anomaly":false,"confidence":0.43,"anomaly_score":0.07}}"#;
+        let p: MlPrediction = serde_json::from_str(line).unwrap();
+        assert_eq!(p.shap_explanation.as_ref().unwrap()["top_features"][0]["feature"], "deauth_disassoc_ratio");
+        assert_eq!(p.isolation_forest.as_ref().unwrap()["is_anomaly"], false);
+        let again = serde_json::to_value(&p).unwrap();
+        assert_eq!(again["shap_explanation"]["base_value"], 0.17);
+        let plain: MlPrediction = serde_json::from_str(r#"{"label":"Normal","confidence":0.9,"threat_score":0,"inference_ms":1.0,"frame_count":3}"#).unwrap();
+        assert!(serde_json::to_value(&plain).unwrap().get("shap_explanation").is_none(), "absent fields are not serialized");
+    }
+
+    #[test]
+    fn persist_stores_prediction_and_linked_explanation() {
+        crate::store::audit::init_for_tests();
+        let dir = std::env::temp_dir().join(format!("widps-xai-{}-{}", std::process::id(), line!()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::store::db::Database::open(&dir.join("x.db").display().to_string());
+        let mut p = pred(1, "Deauth_Flood");
+        p.shap_explanation = Some(serde_json::json!({"top_features":[{"feature":"f","shap_value":0.1}],"base_value":0.2,"explain_ms":30.0,"model_dir":"ml/output_mgmt"}));
+        let (pid, sid) = persist_prediction(&db, &p, Some("AA:BB:CC:DD:EE:FF"));
+        assert!(pid.is_some() && sid.is_some());
+        let rows = db.list_explanations(None, 10);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].prediction_id, rows[0].bssid.as_deref()), (pid, Some("AA:BB:CC:DD:EE:FF")));
+        assert_eq!(rows[0].top_features[0]["feature"], "f");
+        assert_eq!(rows[0].model_dir.as_deref(), Some("ml/output_mgmt"));
+        let (_, none) = persist_prediction(&db, &pred(2, "Evil_Twin"), None);
+        assert!(none.is_none(), "no explanation stored when the prediction has none");
+        assert_eq!(db.get_ml_predictions(10).len(), 2);
+    }
+
+    #[test]
+    fn evaluation_report_is_reshaped_and_missing_report_is_explained() {
+        let dir = std::env::temp_dir().join(format!("widps-eval-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(load_evaluation(&dir).unwrap_err().contains("train_mgmt_eval.py"));
+        std::fs::write(dir.join("eval_report.json"), r#"{"holdout_unseen_files":{"accuracy":0.9356,"f1_macro":0.8626,
+            "labels":["A","B"],"confusion_matrix":[[1,0],[0,1]],"per_class":{"A":{"precision":1.0}}},
+            "grouped_cv":{"scheme":"GroupKFold(5) by capture file"},"rules_baseline":{"recall_deauth_flood":0.97},
+            "train_windows":3160,"test_windows":1521,"train_files":220,"test_files":95}"#).unwrap();
+        let v = load_evaluation(&dir).unwrap();
+        assert_eq!((v["accuracy"].as_f64(), v["total_samples"].as_u64()), (Some(0.9356), Some(1521)));
+        assert_eq!(v["matrix"][1][1], 1);
+        assert!(v["method"].as_str().unwrap().contains("never seen"));
     }
 }
 

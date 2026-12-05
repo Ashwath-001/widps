@@ -16,10 +16,24 @@ import Card from '../components/common/Card';
 
 interface ShapFeature {
   feature: string;
+  readable?: string;
   shap_value: number;
   feature_value: number;
   contribution_pct: number;
-  direction: 'attack' | 'normal';
+  direction: 'supports' | 'opposes' | 'attack' | 'normal';
+}
+
+interface ExplanationV1 {
+  id: number;
+  time: string;
+  label: string;
+  confidence: number;
+  prediction_id: number | null;
+  bssid: string | null;
+  base_value: number | null;
+  explain_ms: number | null;
+  model_dir: string | null;
+  top_features: ShapFeature[];
 }
 
 interface ShapRecord {
@@ -31,10 +45,19 @@ interface ShapRecord {
 }
 
 interface ParsedShap {
+  id?: number;
   timestamp: string;
   label: string;
   confidence: number;
+  bssid?: string | null;
+  baseValue?: number | null;
+  explainMs?: number | null;
+  modelDir?: string | null;
   features: ShapFeature[];
+}
+
+function isSupportingDirection(direction: ShapFeature['direction']): boolean {
+  return direction === 'supports' || direction === 'attack';
 }
 
 interface FeatureTranslation {
@@ -241,7 +264,7 @@ function buildNarrative(label: string, confidence: number, features: ShapFeature
     mitigation: 'Review the offending BSSID in Threat Intel and apply dry-run or enforced quarantine if unauthorized.',
   };
 
-  const attackDrivers = features.filter((f) => f.direction === 'attack').slice(0, 3);
+  const attackDrivers = features.filter((f) => isSupportingDirection(f.direction)).slice(0, 3);
   const driverText =
     attackDrivers.length > 0
       ? attackDrivers
@@ -287,6 +310,26 @@ const SAMPLE_EXPLANATIONS: Record<'deauth' | 'evil_twin', ParsedShap> = {
 };
 
 async function fetchShap(): Promise<ParsedShap[]> {
+  try {
+    const v1Res = await fetch('/api/v1/ai/explanations?limit=25');
+    if (v1Res.ok) {
+      const payload = (await v1Res.json()) as { items?: ExplanationV1[] };
+      if (Array.isArray(payload.items)) {
+        return payload.items.map((r) => ({
+          id: r.id,
+          timestamp: r.time,
+          label: r.label,
+          confidence: r.confidence,
+          bssid: r.bssid,
+          baseValue: r.base_value,
+          explainMs: r.explain_ms,
+          modelDir: r.model_dir,
+          features: Array.isArray(r.top_features) ? r.top_features : [],
+        }));
+      }
+    }
+  } catch { /* fallback below */ }
+
   const tryParse = (raw: ShapRecord[]): ParsedShap[] =>
     raw.map((r) => ({
       timestamp: r.timestamp,
@@ -310,8 +353,11 @@ async function fetchShap(): Promise<ParsedShap[]> {
 
 function NarrativeEvidenceRow({ feature, showRawMath }: { feature: ShapFeature; showRawMath: boolean }) {
   const tr = translateFeature(feature.feature, feature.feature_value);
+  const title = feature.readable && tr.title === feature.feature.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+    ? feature.readable
+    : tr.title;
   const width = Math.min(feature.contribution_pct, 100);
-  const isAttack = feature.direction === 'attack';
+  const isAttack = isSupportingDirection(feature.direction);
 
   return (
     <div className="p-3.5 rounded-xl border border-[var(--color-border-soft)] bg-[var(--color-bg)]/55 space-y-2.5">
@@ -327,7 +373,7 @@ function NarrativeEvidenceRow({ feature, showRawMath }: { feature: ShapFeature; 
             </span>
           )}
           <div className="min-w-0">
-            <h4 className="text-sm font-semibold text-[var(--color-text)] truncate">{tr.title}</h4>
+            <h4 className="text-sm font-semibold text-[var(--color-text)] truncate">{title}</h4>
             <p className="text-[11px] text-[var(--color-text-muted)]">{tr.baseline}</p>
           </div>
         </div>
@@ -400,15 +446,17 @@ export default function ShapExplainability() {
   const isLive = explanations.length > 0 && Boolean(explanations[selected]);
   const narrative = current ? buildNarrative(current.label, current.confidence, current.features) : null;
 
-  const basePriorPct = 16.7;
+  const basePriorPct = current?.baseValue !== null && current?.baseValue !== undefined
+    ? current.baseValue * 100
+    : 16.7;
   const attackPushPct = current
     ? current.features
-        .filter((f) => f.direction === 'attack')
-        .reduce((acc, f) => acc + f.shap_value * 100, 0)
+        .filter((f) => isSupportingDirection(f.direction))
+        .reduce((acc, f) => acc + Math.abs(f.shap_value) * 100, 0)
     : 0;
   const normalPullPct = current
     ? current.features
-        .filter((f) => f.direction === 'normal')
+        .filter((f) => !isSupportingDirection(f.direction))
         .reduce((acc, f) => acc + Math.abs(f.shap_value) * 100, 0)
     : 0;
 
@@ -549,6 +597,16 @@ export default function ShapExplainability() {
                   {(current.confidence * 100).toFixed(1)}%
                 </span>
                 <span className="text-[11px] text-[var(--color-text-muted)]">{current.timestamp}</span>
+                {current.bssid && (
+                  <span className="text-[10px] data-mono px-2 py-0.5 rounded bg-white/5 text-[var(--color-accent-cyan)]">
+                    {current.bssid}
+                  </span>
+                )}
+                {(current.explainMs !== null && current.explainMs !== undefined) && (
+                  <span className="text-[10px] text-[var(--color-text-muted)] data-mono">
+                    {current.explainMs.toFixed(0)} ms{current.modelDir ? ` · ${current.modelDir}` : ''}
+                  </span>
+                )}
               </div>
             </div>
 

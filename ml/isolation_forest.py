@@ -80,7 +80,7 @@ class IsolationForestDetector:
         confidence = max(0.0, min(1.0, 0.5 - raw_score))
 
         return {
-            "is_anomaly": prediction == -1,
+            "is_anomaly": bool(prediction == -1),
             "anomaly_score": float(raw_score),
             "confidence": round(float(confidence), 4),
             "threshold": float(self.model.offset_),
@@ -100,7 +100,7 @@ def train():
 
     # Load training data — ONLY normal traffic
     df = pd.read_csv(TRAIN_DATA_PATH)
-    feature_cols = [c for c in df.columns if c not in ("label", "label_name")]
+    feature_cols = [c for c in df.columns if c not in ("label", "label_name", "file", "folder")]
 
     normal_data = df[df["label_name"] == "Normal"][feature_cols]
     print(f"[Data] Total training samples: {len(df)}")

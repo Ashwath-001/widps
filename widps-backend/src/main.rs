@@ -844,23 +844,7 @@ fn main() {
                             &proc_containment,
                         );
                     }
-                    {
-                        let db = database.lock().unwrap();
-                        db.insert_ml_prediction(
-                            &pred.label,
-                            pred.confidence,
-                            pred.threat_score,
-                            pred.frame_count,
-                        );
-                        if let Some(ref shap_val) = pred.shap_explanation {
-                            let top_feats = shap_val
-                                .get("top_features")
-                                .map(|v| v.to_string())
-                                .unwrap_or_else(|| "[]".to_string());
-                            let full_shap = shap_val.to_string();
-                            db.insert_shap_explanation(&pred.label, pred.confidence, &top_feats, &full_shap);
-                        }
-                    }
+                    ml_bridge::persist_prediction(&database.lock().unwrap(), &pred, target_bssid);
                     if let Ok(json) = serde_json::to_string(&pred) {
                         sse_broadcaster.lock().unwrap().push("ml_prediction", &json);
                     }
