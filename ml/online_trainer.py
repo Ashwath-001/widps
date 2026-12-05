@@ -69,38 +69,32 @@ def get_pending_samples() -> list:
         print(f"[WARN] Database not found at {DB_PATH}")
         return []
 
-    conn = sqlite3.connect(str(DB_PATH))
-    cursor = conn.execute(
-        "SELECT id, timestamp, label, features FROM confirmed_samples WHERE used_in_retrain = 0"
-    )
-    samples = []
-    for row in cursor:
-        samples.append({
-            "id": row[0],
-            "timestamp": row[1],
-            "label": row[2],
-            "features": row[3],
-        })
-    conn.close()
-    return samples
+    with sqlite3.connect(str(DB_PATH)) as conn:
+        cursor = conn.execute(
+            "SELECT id, timestamp, label, features FROM confirmed_samples WHERE used_in_retrain = 0"
+        )
+        return [
+            {"id": row[0], "timestamp": row[1], "label": row[2], "features": row[3]}
+            for row in cursor
+        ]
 
 
 def mark_samples_used(sample_ids: list):
     """Mark samples as used in retraining."""
-    if not DB_PATH.exists():
+    if not DB_PATH.exists() or not sample_ids:
         return
-    conn = sqlite3.connect(str(DB_PATH))
-    for sid in sample_ids:
-        conn.execute("UPDATE confirmed_samples SET used_in_retrain = 1 WHERE id = ?", (sid,))
-    conn.commit()
-    conn.close()
+    with sqlite3.connect(str(DB_PATH)) as conn:
+        conn.executemany(
+            "UPDATE confirmed_samples SET used_in_retrain = 1 WHERE id = ?",
+            [(int(sid),) for sid in sample_ids],
+        )
+        conn.commit()
 
 
 def retrain(force: bool = False) -> bool:
     """Perform incremental retraining."""
     print(f"[{datetime.now().strftime('%H:%M:%S')}] Checking for pending samples...")
 
-    # Get pending samples
     pending = get_pending_samples()
     print(f"  Pending confirmed samples: {len(pending)}")
 
@@ -112,41 +106,50 @@ def retrain(force: bool = False) -> bool:
         print("  No samples to retrain on.")
         return False
 
-    # Load original training data
     if not TRAIN_DATA_PATH.exists():
         print(f"[ERROR] Training data not found: {TRAIN_DATA_PATH}")
         return False
+
+    # Verify artifact checksums before loading serialized joblib objects (pickle safety).
+    manifest = OUTPUT_DIR / "MODEL_SHA256SUMS"
+    if manifest.exists():
+        if str(_ML_DIR) not in sys.path:
+            sys.path.insert(0, str(_ML_DIR))
+        from model_integrity import verify_dir
+        verify_dir(OUTPUT_DIR)
 
     print("  Loading original training data...")
     train_df = pd.read_csv(TRAIN_DATA_PATH)
     test_df = pd.read_csv(TEST_DATA_PATH)
     label_encoder = joblib.load(LABEL_ENCODER_PATH)
-    feature_names = FEATURE_NAMES_PATH.read_text().strip().split("\n")
     feature_cols = [c for c in train_df.columns if c not in META_COLS]
 
     print(f"  Original training set: {len(train_df)} samples")
     print(f"  Test set: {len(test_df)} samples")
 
-    # Parse and append confirmed samples
     new_rows = []
     valid_labels = set(label_encoder.classes_)
 
     for sample in pending:
         label = sample["label"]
         if label not in valid_labels:
-            print(f"  [SKIP] Unknown label '{label}' (valid: {valid_labels})")
+            print(f"  [SKIP] Unknown label '{label}'")
             continue
 
         try:
             features = json.loads(sample["features"])
-            if isinstance(features, list) and len(features) == len(feature_cols):
-                row = dict(zip(feature_cols, features))
+            if (
+                isinstance(features, list)
+                and len(features) == len(feature_cols)
+                and all(isinstance(v, (int, float)) and not isinstance(v, bool) and np.isfinite(v) for v in features)
+            ):
+                row = dict(zip(feature_cols, [float(v) for v in features]))
                 row["label"] = int(label_encoder.transform([label])[0])
                 row["label_name"] = label
                 new_rows.append(row)
             else:
-                print(f"  [SKIP] Feature length mismatch: got {len(features)}, expected {len(feature_cols)}")
-        except (json.JSONDecodeError, ValueError) as e:
+                print(f"  [SKIP] Invalid feature payload (expected {len(feature_cols)} finite numbers)")
+        except (json.JSONDecodeError, ValueError, TypeError) as e:
             print(f"  [SKIP] Failed to parse features: {e}")
 
     if not new_rows and not force:

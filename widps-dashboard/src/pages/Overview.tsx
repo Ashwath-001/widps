@@ -182,9 +182,9 @@ export default function Overview() {
     <div className="space-y-5 w-full">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Operations Dashboard</h1>
+          <h1 className="text-xl font-semibold">Security Overview</h1>
           <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-            Real-time 802.11 passive RF telemetry, ML classification, and threat orchestration.
+            Live Wi-Fi activity, nearby networks, and active threats at a glance.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -366,37 +366,39 @@ export default function Overview() {
 
           <div className="xl:col-span-7 flex flex-col justify-between gap-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm sm:text-base font-semibold flex items-center gap-2">
-                  <Shield size={16} className="text-[var(--color-accent-cyan)]" />
-                  Cyber Guardian Digital Twin &amp; Defense Posture
-                </h3>
-                <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
-                  Interactive 3D RF perimeter guardian synced with live MITRE 802.11 threat modeling, SHAP AI, and containment rules.
-                </p>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm sm:text-base font-semibold flex items-center gap-2">
+                    <Shield size={16} className="text-[var(--color-accent-cyan)]" />
+                    Cyber Guardian &amp; Security Posture
+                  </h3>
+                  <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
+                    Live security assistant synced with AI detection, threat scores, and automated protection rules.
+                  </p>
+                </div>
+                <span
+                  className={`text-[11px] font-medium px-2.5 py-1 rounded-full border self-start sm:self-auto ${
+                    posture.containmentMode === 'enforce'
+                      ? 'bg-red-500/12 text-red-300 border-red-500/35'
+                      : 'bg-sky-500/12 text-sky-300 border-sky-500/30'
+                  }`}
+                >
+                  Protection: {posture.containmentMode === 'enforce' ? 'Auto-Block Active' : 'Alert-Only Mode'}
+                </span>
               </div>
-              <span
-                className={`text-[11px] data-mono px-2.5 py-1 rounded-full border self-start sm:self-auto ${
-                  posture.containmentMode === 'enforce'
-                    ? 'bg-red-500/12 text-red-300 border-red-500/35'
-                    : 'bg-sky-500/12 text-sky-300 border-sky-500/30'
-                }`}
-              >
-                Containment: {posture.containmentMode === 'enforce' ? 'ENFORCE' : 'DRY-RUN'}
-              </span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="p-3.5 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
                 <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)] mb-1">
-                  <span>Dominant 802.11 Threat Tactic</span>
+                  <span>Primary Security Focus</span>
                   <Crosshair size={13} className="text-[var(--color-accent-warning)]" />
                 </div>
                 <p className="text-xs sm:text-sm font-semibold text-[var(--color-text)] truncate" title={posture.topTactic}>
-                  {posture.topTactic}
+                  {posture.topBssid ? posture.topTactic : 'All Clear — Passive Wi-Fi Monitoring'}
                 </p>
                 <p className="text-[11px] text-[var(--color-text-muted)] mt-1 data-mono">
-                  {posture.topBssid ? `Top target ${posture.topBssid} (score ${posture.topScore})` : 'No hostile emitters scoring > 5'}
+                  {posture.topBssid ? `Top flagged device ${posture.topBssid} (risk ${posture.topScore}/100)` : 'No suspicious wireless activity detected'}
                 </p>
               </div>
 
@@ -428,14 +430,14 @@ export default function Overview() {
 
               <div className="p-3.5 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
                 <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)] mb-1">
-                  <span>Explainable AI Engine</span>
+                  <span>AI Defense Engine</span>
                   <BrainCircuit size={13} className="text-[var(--color-accent-blue)]" />
                 </div>
                 <p className="text-xs sm:text-sm font-semibold text-[var(--color-text)] truncate">
                   {status.aiModelStatus || 'Standby'}
                 </p>
                 <p className="text-[11px] text-[var(--color-text-muted)] mt-1">
-                  Plain-English TreeExplainer &amp; packet token decoding active
+                  Real-time attack classification &amp; plain-English explanations
                 </p>
               </div>
             </div>
@@ -636,10 +638,12 @@ export default function Overview() {
           <div className="py-10 text-center">
             <Wifi size={30} className="mx-auto text-[var(--color-text-muted)] mb-2 opacity-60" />
             <p className="text-sm font-medium text-[var(--color-text-secondary)]">
-              {search || catFilter !== 'all' ? 'No scanned APs match current filters' : 'Waiting for beacon or probe-response frames...'}
+              {search || catFilter !== 'all' ? 'No networks match your filters' : 'Waiting for nearby Wi-Fi networks...'}
             </p>
             <p className="text-xs text-[var(--color-text-muted)] mt-1">
-              {status.monitoringActive ? 'Sensor is scanning channels 1–11.' : 'Attach a monitor-mode adapter (wlan1mon) to begin live capture.'}
+              {status.monitoringActive
+                ? `Scanning wireless channels on ${status.interfaceName}.`
+                : 'Connect a monitor-mode Wi-Fi adapter in Settings to begin live scanning.'}
             </p>
           </div>
         ) : (

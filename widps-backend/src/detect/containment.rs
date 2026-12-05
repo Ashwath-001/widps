@@ -255,17 +255,29 @@ impl ContainmentEngine {
 
         let policy = self.policy.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let ttl_secs = ttl_override.unwrap_or(policy.default_ttl_secs).min(86400 * 30);
-        let clean_reason = reason.trim();
-        let reason_final = if clean_reason.is_empty() {
+        let sanitized_reason: String = reason
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(256)
+            .collect();
+        let reason_final = if sanitized_reason.is_empty() {
             "Automated threat containment"
         } else {
-            clean_reason
+            sanitized_reason.as_str()
         };
+        let sanitized_source: String = source
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .take(48)
+            .collect();
+        let source_final = if sanitized_source.is_empty() { "manual" } else { sanitized_source.as_str() };
         let now = chrono::Utc::now().timestamp();
 
         {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            db.upsert_quarantine(&mac, reason_final, source, score, ttl_secs, actor, &policy.mode, now)?;
+            db.upsert_quarantine(&mac, reason_final, source_final, score, ttl_secs, actor, &policy.mode, now)?;
         }
 
         let sev = if policy.mode == "enforce" {
@@ -283,14 +295,14 @@ impl ContainmentEngine {
             Some(&mac),
             sev,
             &format!("Containment [{}]: {}", policy.mode.to_uppercase(), mac),
-            &format!("source={}, score={}, ttl={}, reason={}", source, score, ttl_label, reason_final),
+            &format!("source={}, score={}, ttl={}, reason={}", source_final, score, ttl_label, reason_final),
         );
         crate::log_warn!(
             "containment",
             "Device quarantined",
             "mac" => mac.clone(),
             "mode" => policy.mode.clone(),
-            "source" => source,
+            "source" => source_final,
             "score" => score,
             "ttl_secs" => ttl_secs
         );
@@ -307,7 +319,7 @@ impl ContainmentEngine {
             let ev = WebhookEvent {
                 event: "containment.quarantine",
                 timestamp: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-                detector: source.to_string(),
+                detector: source_final.to_string(),
                 severity: "High".to_string(),
                 title: format!("WIDPS Containment Enforce: {}", mac),
                 detail: format!("ttl={}s; reason={}", ttl_secs, reason_final),

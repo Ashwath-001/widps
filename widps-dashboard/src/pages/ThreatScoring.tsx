@@ -81,10 +81,10 @@ export default function ThreatScoring() {
       <div>
         <h1 className="text-xl font-semibold flex items-center gap-2">
           <Shield size={20} className="text-[var(--color-accent-danger)]" />
-          Composite Threat Scoring
+          Device Risk Scores
         </h1>
         <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-          Multi-factor evidence accumulation with CVSS-inspired severity mapping and temporal decay.
+          Devices ranked by suspicious activity and combined security signals.
         </p>
       </div>
 

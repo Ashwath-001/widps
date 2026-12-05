@@ -7,7 +7,6 @@ use crate::api::sse::SharedBroadcaster;
 use crate::detect::threat_scorer::ThreatScorer;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::fs;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -496,32 +495,81 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
             })).unwrap_or_else(|_| "{}".into()))
         }
         "/api/report" => {
-            // Generate full HTML incident report server-side
             let ch = current_channel.load(Ordering::Acquire);
             let pps = packets_per_second.load(Ordering::Acquire);
-            let station_count = client_tracker.lock().unwrap().client_count() as u32;
+            let station_count = client_tracker.lock().unwrap_or_else(|e| e.into_inner()).client_count() as u32;
             let hostname = hostname::get()
                 .map(|h| h.to_string_lossy().to_string())
                 .unwrap_or_else(|_| "widps-sensor".to_string());
 
+            let active_q = containment.active_mac_set();
+            let tracker = client_tracker.lock().unwrap_or_else(|e| e.into_inner());
+            let networks: Vec<ScannedAp> = ap_store
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .cloned()
+                .map(|mut ap| {
+                    ap.client_count = tracker.clients_for_bssid(&ap.bssid);
+                    ap.is_quarantined = active_q.contains(&ap.bssid.to_ascii_uppercase());
+                    ap
+                })
+                .collect();
+            drop(tracker);
+
+            let threats = threat_scorer.lock().unwrap_or_else(|e| e.into_inner()).get_all_profiles();
+            let policy = containment.public_policy();
+            let quarantines = containment.list_quarantines();
+            let stats = runtime.pipeline_stats();
+            let capture_mode = match runtime.capture_mode() {
+                CaptureMode::Live => "Live Monitoring",
+                CaptureMode::Simulated => "Standby (Monitor Adapter Detached)",
+                CaptureMode::Starting => "Starting",
+                CaptureMode::Idle => "Idle",
+                CaptureMode::Error => "Capture Error",
+            };
+            let trusted_ap_count = crate::detect::whitelist::SHARED_WHITELIST
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|wl| wl.lock().unwrap_or_else(|e| e.into_inner()).get_all().len()))
+                .unwrap_or(0);
+            let model_accuracy_pct = crate::ml::bridge::load_evaluation(&crate::ml::bridge::model_dir())
+                .ok()
+                .and_then(|v| v["accuracy"].as_f64());
+
             let sys_info = crate::api::report_generator::SystemInfo {
                 hostname,
+                requested_by: actor.to_string(),
                 interface_name: runtime.interface_name(),
+                capture_mode: capture_mode.to_string(),
                 current_channel: ch,
                 packets_per_second: pps,
-                engine_status: "Active".to_string(),
+                captured_frames: stats.captured,
+                processed_frames: stats.processed,
+                dropped_frames: stats.dropped,
+                ml_running: runtime.ml_running(),
                 station_count,
+                containment_mode: if policy.mode == "enforce" {
+                    "Auto-Block Active".to_string()
+                } else {
+                    "Alert-Only Mode".to_string()
+                },
+                auto_quarantine_score: policy.auto_quarantine_score,
+                trusted_ap_count,
+                model_accuracy_pct,
+                networks,
+                threats,
+                quarantines,
             };
 
             let html = {
-                let db = database.lock().unwrap();
+                let db = database.lock().unwrap_or_else(|e| e.into_inner());
                 crate::api::report_generator::generate_incident_report(&db, &sys_info)
             };
 
             return ApiResponse::html(html);
         }
         "/api/logs" => {
-            // Query structured logs from today's log file (capped to last 4 MB and max 500 items)
             let query_str = raw_url.split('?').nth(1).unwrap_or("");
             let params: std::collections::HashMap<&str, &str> = query_str
                 .split('&')
@@ -548,12 +596,11 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
             (200, serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()))
         }
         "/api/logs/services" => {
-            // Return list of unique services found in today's logs
             let log_path = format!("data/logs/widps-{}.jsonl", chrono::Local::now().format("%Y-%m-%d"));
-            let content = fs::read_to_string(&log_path).unwrap_or_default();
+            let content = read_log_tail(&log_path, 1024 * 1024);
 
             let mut services: std::collections::HashSet<String> = std::collections::HashSet::new();
-            for line in content.lines().take(1000) {
+            for line in content.lines().rev().take(2000) {
                 if let Some(start) = line.find("\"service\":\"") {
                     let after = &line[start + 11..];
                     if let Some(end) = after.find('"') {
@@ -703,6 +750,9 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                 let Ok(pid) = id_str.parse::<i64>() else {
                     return ApiResponse::json(400, "{\"error\":\"invalid prediction id\"}".to_string());
                 };
+                if pid <= 0 {
+                    return ApiResponse::json(400, "{\"error\":\"prediction id must be positive\"}".to_string());
+                }
                 let payload = if body.trim().is_empty() {
                     serde_json::json!({})
                 } else if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
@@ -717,9 +767,15 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                         return ApiResponse::json(400, "{\"error\":\"ssid must be at most 32 bytes without control characters\"}".to_string());
                     }
                 }
-                let explicit_bssid = payload.get("bssid").and_then(|v| v.as_str()).and_then(normalize_mac);
+                let explicit_bssid = match payload.get("bssid").and_then(|v| v.as_str()) {
+                    Some(raw) => match normalize_mac(raw) {
+                        Some(mac) => Some(mac),
+                        None => return ApiResponse::json(400, "{\"error\":\"invalid bssid format\"}".to_string()),
+                    },
+                    None => None,
+                };
 
-                let lookup = database.lock().unwrap().get_prediction_features(pid);
+                let lookup = database.lock().unwrap_or_else(|e| e.into_inner()).get_prediction_features(pid);
                 let Some((orig_label, stored_bssid, maybe_features)) = lookup else {
                     return ApiResponse::json(404, "{\"error\":\"prediction not found\"}".to_string());
                 };
@@ -742,21 +798,22 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                             .filter(|s| !s.is_empty())
                             .map(|s| s.to_string())
                             .or_else(|| {
-                                ap_store.lock().unwrap().get(mac).map(|ap| ap.ssid.clone()).filter(|s| !s.is_empty())
+                                ap_store.lock().unwrap_or_else(|e| e.into_inner()).get(mac).map(|ap| ap.ssid.clone()).filter(|s| !s.is_empty())
                             })
                             .unwrap_or_else(|| "LearnedSafeAP".to_string());
 
-                        if let Some(ref wl) = *crate::detect::whitelist::SHARED_WHITELIST.lock().unwrap() {
-                            wl.lock().unwrap().add_trusted(&resolved_ssid, mac);
+                        if let Some(ref wl) = *crate::detect::whitelist::SHARED_WHITELIST.lock().unwrap_or_else(|e| e.into_inner()) {
+                            wl.lock().unwrap_or_else(|e| e.into_inner()).add_trusted(&resolved_ssid, mac);
                             whitelisted = true;
                         }
-                        if let Some(ap) = ap_store.lock().unwrap().get_mut(mac) {
+                        if let Some(ap) = ap_store.lock().unwrap_or_else(|e| e.into_inner()).get_mut(mac) {
                             ap.status = "Normal".to_string();
                         }
-                        threat_scorer.lock().unwrap().clear_device(mac);
-                        if let Some(ref intel) = *crate::detect::threat_intel::SHARED_INTEL.lock().unwrap() {
-                            intel.lock().unwrap().admin_whitelist(mac, Some("Marked benign from AI history"));
+                        threat_scorer.lock().unwrap_or_else(|e| e.into_inner()).clear_device(mac);
+                        if let Some(ref intel) = *crate::detect::threat_intel::SHARED_INTEL.lock().unwrap_or_else(|e| e.into_inner()) {
+                            intel.lock().unwrap_or_else(|e| e.into_inner()).admin_whitelist(mac, Some("Marked benign from AI history"));
                         }
+                        let _ = containment.release_mac(mac, actor);
                     }
                 }
 
@@ -767,7 +824,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                     target_bssid.as_deref().unwrap_or("unknown"),
                     whitelisted
                 );
-                let db = database.lock().unwrap();
+                let db = database.lock().unwrap_or_else(|e| e.into_inner());
                 match db.queue_confirmed_sample("Normal", actor, &detail, &features_json) {
                     Ok(sample_id) => {
                         let (total, pending) = db.get_confirmed_sample_count();
@@ -865,7 +922,6 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
         }
         "/api/whitelist" => {
             if method == "POST" {
-                // Add a new trusted AP
                 let body_str = body.to_string();
                 if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&body_str) {
                     let ssid = payload["ssid"].as_str().unwrap_or("");
@@ -876,21 +932,19 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                     } else if ssid.len() > 32 || ssid.chars().any(|c| c.is_control()) {
                         (400, "{\"error\":\"ssid must be at most 32 bytes without control characters\"}".to_string())
                     } else {
-                        let guard = crate::detect::whitelist::SHARED_WHITELIST.lock().unwrap();
+                        let guard = crate::detect::whitelist::SHARED_WHITELIST.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(ref wl) = *guard {
-                            let added = wl.lock().unwrap().add_trusted(ssid, bssid);
+                            let added = wl.lock().unwrap_or_else(|e| e.into_inner()).add_trusted(ssid, bssid);
                             if added {
-                                database.lock().unwrap().record_audit(&actor, "whitelist_add", bssid, ssid);
-                                // Update AP status to Normal immediately
+                                database.lock().unwrap_or_else(|e| e.into_inner()).record_audit(&actor, "whitelist_add", bssid, ssid);
                                 {
-                                    let mut store = ap_store.lock().unwrap();
+                                    let mut store = ap_store.lock().unwrap_or_else(|e| e.into_inner());
                                     if let Some(ap) = store.get_mut(bssid) {
                                         ap.status = "Normal".to_string();
                                     }
                                 }
-                                // Clear threat score for this BSSID
                                 {
-                                    let mut scorer = threat_scorer.lock().unwrap();
+                                    let mut scorer = threat_scorer.lock().unwrap_or_else(|e| e.into_inner());
                                     scorer.clear_device(bssid);
                                 }
                                 (200, serde_json::json!({"status": "added", "ssid": ssid, "bssid": bssid}).to_string())
@@ -905,10 +959,9 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                     (400, "{\"error\":\"invalid JSON\"}".to_string())
                 }
             } else {
-                // GET: list all trusted APs
-                let guard = crate::detect::whitelist::SHARED_WHITELIST.lock().unwrap();
+                let guard = crate::detect::whitelist::SHARED_WHITELIST.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(ref wl) = *guard {
-                    let entries = wl.lock().unwrap().get_all();
+                    let entries = wl.lock().unwrap_or_else(|e| e.into_inner()).get_all();
                     let list: Vec<serde_json::Value> = entries.into_iter()
                         .map(|(ssid, bssid)| serde_json::json!({"ssid": ssid, "bssid": bssid}))
                         .collect();

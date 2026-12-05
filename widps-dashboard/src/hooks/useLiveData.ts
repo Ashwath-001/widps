@@ -50,32 +50,17 @@ async function fetchApi<T>(endpoint: string): Promise<T | null> {
     }
   }
 
-  // Try relative URL first (works with proxy in both dev and production)
   try {
     const res = await fetch(endpoint, { signal: AbortSignal.timeout(3000) });
     if (res.ok) {
       resolvedBase = '';
       const data = await res.json();
       responseCache.set(endpoint, { data, time: Date.now() });
-        markBackendOk();
+      markBackendOk();
       return data;
     }
-  } catch { /* fallback below */ }
-  const candidates: string[] = []; // same-origin only: the API has no CORS
-
-  for (const base of candidates) {
-    try {
-      const res = await fetch(`${base}${endpoint}`, { signal: AbortSignal.timeout(3000) });
-      if (res.ok) {
-        resolvedBase = base;
-        const data = await res.json();
-        responseCache.set(endpoint, { data, time: Date.now() });
-        markBackendOk();
-        return data;
-      }
-    } catch {
-      continue;
-    }
+  } catch {
+    /* Fall through to backoff & cache */
   }
 
   lastFailTime = Date.now();

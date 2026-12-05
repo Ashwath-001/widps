@@ -64,8 +64,8 @@ export default function Statistics() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-semibold">Statistics & Analytics</h1>
-        <p className="text-sm text-[var(--color-text-secondary)] mt-1">Real-time aggregate detection metrics from scanned channels.</p>
+        <h1 className="text-xl font-semibold">Security Analytics</h1>
+        <p className="text-sm text-[var(--color-text-secondary)] mt-1">Trends across alerts, attack types, and Wi-Fi channels.</p>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

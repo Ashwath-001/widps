@@ -57,17 +57,10 @@ interface ConfusionMatrixData {
 
 async function fetchAi<T>(endpoint: string): Promise<T | null> {
   try {
-    const res = await fetch(endpoint);
+    const res = await fetch(endpoint, { signal: AbortSignal.timeout(3000) });
     if (res.ok) return res.json();
-  } catch {}
-
-  // Fallback to direct backend URL (dev without proxy)
-  const candidates: string[] = []; // same-origin only: the API has no CORS
-  for (const base of candidates) {
-    try {
-      const res = await fetch(`${base}${endpoint}`);
-      if (res.ok) return res.json();
-    } catch { /* next */ }
+  } catch {
+    return null;
   }
   return null;
 }
@@ -119,7 +112,6 @@ export default function AIDetection() {
     return () => { cancelled = true; };
   }, []);
 
-  // Fetch cached hold-out evaluation report once on mount
   useEffect(() => {
     loadEvaluation();
   }, [loadEvaluation]);
@@ -190,9 +182,9 @@ export default function AIDetection() {
     <div className="space-y-6">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <h1 className="text-xl font-semibold">AI Detection Engine</h1>
+          <h1 className="text-xl font-semibold">AI Detection</h1>
           <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-            Random Forest classifier (scikit-learn, Python process) + Isolation Forest + composite threat scoring.
+            Automatic traffic analysis that spots Wi-Fi attacks and unusual wireless activity.
           </p>
         </div>
         <span className={`px-3 py-1.5 rounded-full text-xs font-semibold border ${badgeStyle}`}>
@@ -406,18 +398,18 @@ export default function AIDetection() {
         <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
           <div className="flex items-center gap-2">
             <ShieldCheck size={16} className="text-[var(--color-accent-green)]" />
-            <h3 className="text-sm font-semibold">False-Positive Mitigation &amp; Online Learning</h3>
+            <h3 className="text-sm font-semibold">Teach AI What Traffic Is Safe</h3>
           </div>
           {onlineStatus && (
             <span className="text-xs data-mono px-2 py-0.5 rounded bg-[var(--color-bg)] border border-[var(--color-border-soft)] text-[var(--color-text-secondary)]">
               {onlineStatus.retraining
-                ? 'Retraining...'
-                : `${onlineStatus.pending_retrain}/${onlineStatus.retrain_threshold} pending • ${onlineStatus.total_confirmed_samples} total`}
+                ? 'Updating AI model...'
+                : `${onlineStatus.pending_retrain}/${onlineStatus.retrain_threshold} samples queued • ${onlineStatus.total_confirmed_samples} saved`}
             </span>
           )}
         </div>
         <p className="text-xs text-[var(--color-text-muted)] mb-3">
-          Mark any false-positive prediction in the history table below as benign to whitelist that BSSID immediately and queue its exact 120-feature window as <code className="text-[var(--color-text)]">Normal</code>. Retraining boosts confirmed samples (<code className="text-[var(--color-text)]">4.0x</code>), enforces hold-out accuracy (&ge;92%) and attack recall gates, and hot-reloads the live detector.
+          If a legitimate router or access point is flagged by mistake, click <strong>Mark Benign</strong> below to trust it immediately and queue it for AI retraining without reducing attack sensitivity.
         </p>
         {onlineStatus && (
           <div className="space-y-3">

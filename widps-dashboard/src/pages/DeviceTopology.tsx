@@ -131,9 +131,13 @@ export default function DeviceTopology() {
     <div className="space-y-5 w-full">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Device Topology ({nodes.length})</h1>
+          <h1 className="text-xl font-semibold">
+            Network Map{nodes.length > 0 ? ` (${nodes.length})` : ''}
+          </h1>
           <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-            {filteredNetworks.length} access points and {clients.length} tracked wireless stations.
+            {nodes.length === 0
+              ? 'Waiting for nearby access points and connected devices'
+              : `${filteredNetworks.length} access ${filteredNetworks.length === 1 ? 'point' : 'points'} and ${clients.length} connected ${clients.length === 1 ? 'device' : 'devices'}`}
           </p>
         </div>
 
@@ -174,9 +178,9 @@ export default function DeviceTopology() {
       {nodes.length === 0 ? (
         <Card className="p-12 text-center" hover={false}>
           <Share2 size={36} className="mx-auto text-[var(--color-text-muted)] mb-3 opacity-50" />
-          <h3 className="text-base font-semibold">No Devices Detected</h3>
+          <h3 className="text-base font-semibold">No Devices Mapped Yet</h3>
           <p className="text-xs text-[var(--color-text-muted)] max-w-md mx-auto mt-1 leading-relaxed">
-            As wireless networks and client devices are captured on the monitor interface, the AP-to-client graph populates here in real time.
+            Once Wi-Fi routers and client devices are detected, their connections appear here automatically.
           </p>
         </Card>
       ) : (

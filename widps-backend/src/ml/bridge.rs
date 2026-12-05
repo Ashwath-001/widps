@@ -762,6 +762,7 @@ mod tests {
     fn persist_stores_prediction_and_linked_explanation() {
         crate::store::audit::init_for_tests();
         let dir = std::env::temp_dir().join(format!("widps-xai-{}-{}", std::process::id(), line!()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = crate::store::db::Database::open(&dir.join("x.db").display().to_string());
         let mut p = pred(1, "Deauth_Flood");
@@ -781,6 +782,7 @@ mod tests {
     #[test]
     fn evaluation_report_is_reshaped_and_missing_report_is_explained() {
         let dir = std::env::temp_dir().join(format!("widps-eval-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert!(load_evaluation(&dir).unwrap_err().contains("train_mgmt_eval.py"));
         std::fs::write(dir.join("eval_report.json"), r#"{"holdout_unseen_files":{"accuracy":0.9356,"f1_macro":0.8626,
@@ -797,6 +799,7 @@ mod tests {
     fn persist_stores_120_features_when_present() {
         crate::store::audit::init_for_tests();
         let dir = std::env::temp_dir().join(format!("widps-feats-{}-{}", std::process::id(), line!()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = crate::store::db::Database::open(&dir.join("f.db").display().to_string());
         let mut p = pred(1, "Evil_Twin");

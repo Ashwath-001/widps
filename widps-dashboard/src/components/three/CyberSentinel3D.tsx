@@ -85,7 +85,6 @@ export default function CyberSentinel3D({
     camera.position.set(0, 0.95, 5.1);
     camera.lookAt(0, 0.65, 0);
 
-    // Lighting rig for crisp metallic & emissive highlights
     const ambient = new THREE.AmbientLight(0x94a3b8, 0.75);
     scene.add(ambient);
 
@@ -101,7 +100,6 @@ export default function CyberSentinel3D({
     coreLight.position.set(0, 0.85, 0.6);
     scene.add(coreLight);
 
-    // Shared materials (mutated smoothly for live threat level transitions)
     const armorMat = new THREE.MeshStandardMaterial({
       color: 0x0f172a,
       metalness: 0.78,
@@ -144,11 +142,9 @@ export default function CyberSentinel3D({
       return g;
     };
 
-    // Root container for articulated Cyber Guardian
     const root = new THREE.Group();
     scene.add(root);
 
-    // --- Pedestal Hologram Base ---
     const pedestalGroup = new THREE.Group();
     pedestalGroup.position.set(0, -1.05, 0);
     root.add(pedestalGroup);
@@ -170,32 +166,27 @@ export default function CyberSentinel3D({
     innerReticle.position.y = 0.1;
     pedestalGroup.add(innerReticle);
 
-    // --- Articulated Figure Group (hovers above pedestal) ---
     const guardian = new THREE.Group();
     guardian.position.set(0, 0.22, 0);
     root.add(guardian);
 
-    // Lower spine / pelvis
     const pelvisGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.22, 0.45, 6));
     const pelvis = new THREE.Mesh(pelvisGeo, trimMat);
     pelvis.position.set(0, -0.35, 0);
     guardian.add(pelvis);
     disposables.push(addEdgeLines(pelvis, pelvisGeo, wireMat).edges);
 
-    // Sculpted Armored Torso
     const torsoGeo = trackGeo(new THREE.CylinderGeometry(0.56, 0.34, 0.92, 6));
     const torso = new THREE.Mesh(torsoGeo, armorMat);
     torso.position.set(0, 0.32, 0);
     guardian.add(torso);
     disposables.push(addEdgeLines(torso, torsoGeo, wireMat).edges);
 
-    // Holographic outer ribcage shell
     const ribShellGeo = trackGeo(new THREE.CylinderGeometry(0.64, 0.42, 0.78, 6));
     const ribShell = new THREE.Mesh(ribShellGeo, holoMat);
     ribShell.position.set(0, 0.34, 0);
     guardian.add(ribShell);
 
-    // Reactor Chest Core + Gyroscope Rings
     const coreGroup = new THREE.Group();
     coreGroup.position.set(0, 0.42, 0.38);
     guardian.add(coreGroup);
@@ -208,7 +199,6 @@ export default function CyberSentinel3D({
     const coreBezel = new THREE.Mesh(coreBezelGeo, trimMat);
     coreGroup.add(coreBezel);
 
-    // Helmet / Head Unit
     const headGroup = new THREE.Group();
     headGroup.position.set(0, 1.08, 0.02);
     guardian.add(headGroup);
@@ -221,20 +211,17 @@ export default function CyberSentinel3D({
     craniumEdges.lines.scale.copy(cranium.scale);
     disposables.push(craniumEdges.edges);
 
-    // Glowing Cyber Visor
     const visorGeo = trackGeo(new THREE.BoxGeometry(0.46, 0.11, 0.24));
     const visor = new THREE.Mesh(visorGeo, emissiveMat);
     visor.position.set(0, 0.02, 0.22);
     headGroup.add(visor);
 
-    // Floating Halo Crown
     const haloGeo = trackGeo(new THREE.TorusGeometry(0.45, 0.015, 8, 48));
     const halo = new THREE.Mesh(haloGeo, ringMat);
     halo.rotation.x = Math.PI / 2 - 0.14;
     halo.position.set(0, 0.48, -0.02);
     headGroup.add(halo);
 
-    // Articulated Pauldrons & Floating Arms
     const pauldronGeo = trackGeo(new THREE.OctahedronGeometry(0.24, 0));
     const forearmGeo = trackGeo(new THREE.BoxGeometry(0.16, 0.56, 0.18));
 
@@ -264,7 +251,6 @@ export default function CyberSentinel3D({
     rightArm.add(rightForearm);
     disposables.push(addEdgeLines(rightForearm, forearmGeo, wireMat).edges);
 
-    // Orbiting Defense Hex Shields (3 floating holographic bucklers)
     const shieldOrbit = new THREE.Group();
     shieldOrbit.position.set(0, 0.35, 0);
     guardian.add(shieldOrbit);
@@ -282,7 +268,6 @@ export default function CyberSentinel3D({
       shields.push(shield);
     }
 
-    // Gyroscopic Orbital Energy Rings
     const gyro1Geo = trackGeo(new THREE.TorusGeometry(1.72, 0.014, 8, 64));
     const gyro1 = new THREE.Mesh(gyro1Geo, ringMat);
     gyro1.position.set(0, 0.42, 0);
@@ -295,7 +280,6 @@ export default function CyberSentinel3D({
     gyro2.rotation.set(-Math.PI / 3.1, -0.3, 0);
     root.add(gyro2);
 
-    // Orbital Particle Telemetry Field
     const particleCount = 110;
     const pPositions = new Float32Array(particleCount * 3);
     for (let i = 0; i < particleCount; i++) {
@@ -318,7 +302,6 @@ export default function CyberSentinel3D({
     const particles = new THREE.Points(particleGeo, particleMat);
     root.add(particles);
 
-    // Expanding Scan Shockwave Ring on Click
     const waveMat = new THREE.MeshBasicMaterial({
       color: glowColor.clone(),
       transparent: true,
@@ -369,7 +352,6 @@ export default function CyberSentinel3D({
       const palette = LEVEL_PALETTE[threatRef.current];
       targetColor.setHex(palette.primary);
 
-      // Smoothly transition all emissives & wireframes to current threat color
       glowColor.lerp(targetColor, 0.08);
       emissiveMat.color.copy(glowColor);
       emissiveMat.emissive.copy(glowColor);
@@ -393,7 +375,6 @@ export default function CyberSentinel3D({
 
       if (!reducedMotion) {
         const t = elapsed * alertTempo;
-        // Hover & breathe
         guardian.position.y = 0.22 + Math.sin(t * 1.6) * 0.07;
         coreMesh.rotation.y = t * 1.4;
         coreMesh.rotation.x = t * 0.9;
@@ -401,7 +382,6 @@ export default function CyberSentinel3D({
         coreMesh.scale.setScalar(pulseScale);
         coreLight.intensity = 2.6 + Math.sin(t * 3.2) * 0.8 + pulseRef.current * 3.2;
 
-        // Subtle pointer-reactive turn
         const aimY = pointerRef.current.hovering ? pointerRef.current.x * 0.45 : Math.sin(elapsed * 0.45) * 0.22;
         const aimX = pointerRef.current.hovering ? pointerRef.current.y * 0.12 : 0.02;
         guardian.rotation.y += (aimY - guardian.rotation.y) * 0.08;

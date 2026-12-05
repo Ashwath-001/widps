@@ -466,10 +466,10 @@ export default function ShapExplainability() {
         <div>
           <h1 className="text-xl font-semibold flex items-center gap-2">
             <Layers size={20} className="text-[var(--color-accent-blue)]" />
-            AI Verdict Explainability
+            Alert Explanations
           </h1>
           <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-            Plain-English reasoning behind every 802.11 attack classification — translating 120 raw wireless features into actionable evidence.
+            Clear, plain-English reasons why the AI flagged each device or wireless attack.
           </p>
         </div>
 
@@ -679,32 +679,31 @@ export default function ShapExplainability() {
         </Card>
       )}
 
-      {/* Concise Pipeline Methodology Footer */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <Card className="p-4 flex items-start gap-3" delay={0.08}>
           <Info size={16} className="text-[var(--color-accent-blue)] mt-0.5 shrink-0" />
           <div className="text-xs text-[var(--color-text-secondary)]">
-            <p className="font-semibold text-[var(--color-text)]">1. Packet Decoding</p>
+            <p className="font-semibold text-[var(--color-text)]">1. Signal Analysis</p>
             <p className="mt-1 leading-relaxed">
-              Raw 802.11 management timing, RSSI jitter, and TF-IDF frame header n-grams are translated into readable wireless behaviors.
+              Packet timing, signal strength changes, and Wi-Fi management frame patterns are summarized per device.
             </p>
           </div>
         </Card>
         <Card className="p-4 flex items-start gap-3" delay={0.1}>
           <BrainCircuit size={16} className="text-sky-400 mt-0.5 shrink-0" />
           <div className="text-xs text-[var(--color-text-secondary)]">
-            <p className="font-semibold text-[var(--color-text)]">2. Exact Shapley Attribution</p>
+            <p className="font-semibold text-[var(--color-text)]">2. Cause Breakdown</p>
             <p className="mt-1 leading-relaxed">
-              <code className="data-mono">shap_explainer.py</code> measures how each tree branch shifts probability away from normal traffic.
+              Shows which specific behaviors pushed the AI toward flagging an attack versus treating traffic as normal.
             </p>
           </div>
         </Card>
         <Card className="p-4 flex items-start gap-3" delay={0.12}>
           <ShieldCheck size={16} className="text-emerald-400 mt-0.5 shrink-0" />
           <div className="text-xs text-[var(--color-text-secondary)]">
-            <p className="font-semibold text-[var(--color-text)]">3. Defense Linking</p>
+            <p className="font-semibold text-[var(--color-text)]">3. Guided Response</p>
             <p className="mt-1 leading-relaxed">
-              Analysts can verify why a BSSID was flagged before enforcing containment or exporting forensic reports.
+              Verify why a device was flagged before blocking it, trusting a legitimate router, or exporting reports.
             </p>
           </div>
         </Card>

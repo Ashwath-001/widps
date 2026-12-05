@@ -415,10 +415,14 @@ fn main() {
         auth::AuthConfig::from_env(),
     );
 
-    let cap_opt = if replay_path.is_some() {
-        None
+    let (cap_opt, cap_perm_denied) = if replay_path.is_some() {
+        (None, false)
     } else {
-        capture::open_monitor(&iface)
+        match capture::open_monitor_once(&iface) {
+            Ok(cap) => (Some(cap), false),
+            Err(capture::OpenMonitorError::PermissionDenied(_)) => (None, true),
+            Err(capture::OpenMonitorError::Unavailable(_)) => (None, false),
+        }
     };
 
     runtime.set_capture_mode(if cap_opt.is_some() || replay_path.is_some() {
@@ -1005,14 +1009,26 @@ fn main() {
             capture::replay::run_pcap_file(rp, replay_loop, frame_tx, cap_channel, cap_runtime);
         } else if let Some(cap) = cap_opt {
             capture::run(&iface, cap, frame_tx, cap_channel, cap_runtime);
+        } else if cap_perm_denied {
+            // Current process lacks CAP_NET_RAW; remain cleanly in standby without log spam.
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
         } else {
-            // Wait for hot-plug monitor interface attachment, then begin live capture.
             let cap = loop {
-                std::thread::sleep(Duration::from_secs(3));
-                if let Some(c) = capture::open_monitor(&iface) {
-                    log_info!("capture", "Monitor interface attached dynamically", "interface" => iface.as_str());
-                    cap_runtime.set_capture_mode(legacy::CaptureMode::Live);
-                    break c;
+                std::thread::sleep(Duration::from_secs(5));
+                match capture::open_monitor_once(&iface) {
+                    Ok(c) => {
+                        log_info!("capture", "Monitor interface attached dynamically", "interface" => iface.as_str());
+                        cap_runtime.set_capture_mode(legacy::CaptureMode::Live);
+                        break c;
+                    }
+                    Err(capture::OpenMonitorError::PermissionDenied(_)) => {
+                        loop {
+                            std::thread::sleep(Duration::from_secs(60));
+                        }
+                    }
+                    Err(capture::OpenMonitorError::Unavailable(_)) => {}
                 }
             };
             capture::run(&iface, cap, frame_tx, cap_channel, cap_runtime);

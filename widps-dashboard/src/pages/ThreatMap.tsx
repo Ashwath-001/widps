@@ -1,117 +1,360 @@
-import { useMemo, useState } from 'react';
-import { ShieldAlert, Crosshair, Wifi, Clock, Gauge, Eye, EyeOff, Ban, ShieldCheck } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ShieldAlert,
+  Crosshair,
+  Wifi,
+  Clock,
+  Gauge,
+  Eye,
+  EyeOff,
+  Ban,
+  Unlock,
+  ShieldCheck,
+  X,
+  ExternalLink,
+} from 'lucide-react';
 import Card from '../components/common/Card';
 import StatusBadge from '../components/common/StatusBadge';
 import { useLiveAlerts } from '../hooks/useLiveData';
 import { useToastContext } from '../hooks/useToastContext';
 import { ackAlert, setVerdict } from '../lib/alertsApi';
 import { useSession } from '../components/auth/SessionContext';
+import { useHashRoute } from '../hooks/useHashRoute';
 import type { AlertItem, ThreatEvent } from '../types';
 
-function serverStatus(a: AlertItem): ThreatEvent['status'] {
+const MAC_ANY_RE = /\b([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\b/;
+const MAC_EXACT_RE = /^[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}$/;
+
+interface EnrichedThreat extends ThreatEvent {
+  detail: string;
+  detector?: string;
+  verdict?: AlertItem['verdict'];
+  acknowledged?: boolean;
+  hasValidMac: boolean;
+}
+
+interface ThreatProfileSummary {
+  bssid: string;
+  ssid: string | null;
+  score: number;
+  attack_tactic?: string;
+  correlation_active?: boolean;
+  distinct_sources?: string[];
+  evidence: { source: string; weight: number; description: string; timestamp: string }[];
+  verdict: string;
+}
+
+interface ContainmentSnapshot {
+  policy?: { mode?: string };
+  quarantines?: { mac: string; active: boolean; mode: string; reason: string; remaining_secs: number }[];
+}
+
+function isActionableMac(mac: string): boolean {
+  const upper = mac.trim().toUpperCase();
+  return MAC_EXACT_RE.test(upper) && upper !== 'FF:FF:FF:FF:FF:FF' && upper !== '00:00:00:00:00:00';
+}
+
+function extractAttackerMac(a: AlertItem): string {
+  if (a.bssid && isActionableMac(a.bssid)) return a.bssid.toUpperCase();
+  const detail = a.detail ?? '';
+  const explicit = detail.match(/(?:BSSID|MAC|SRC):\s*([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})/i);
+  if (explicit && isActionableMac(explicit[1])) return explicit[1].toUpperCase();
+  const anyMac = detail.match(MAC_ANY_RE);
+  if (anyMac && isActionableMac(anyMac[1])) return anyMac[1].toUpperCase();
+  return 'Unknown MAC';
+}
+
+function inferAttackLabel(attackName: string): string | undefined {
+  const title = attackName.toLowerCase();
+  if (title.includes('deauth') || title.includes('sequence') || title.includes('spoof')) return 'Deauth_Flood';
+  if (title.includes('evil twin') || title.includes('rogue') || title.includes('karma')) return 'Evil_Twin';
+  if (title.includes('auth') || title.includes('assoc')) return 'Auth_Flood';
+  if (title.includes('krack')) return 'Krack';
+  if (title.includes('kr00k')) return 'Kr00k';
+  return undefined;
+}
+
+function serverStatus(a: AlertItem, quarantined: boolean): ThreatEvent['status'] {
+  if (quarantined || a.verdict === 'true_positive') return 'Mitigated';
   if (a.verdict === 'false_positive' || a.verdict === 'benign') return 'Ignored';
-  if (a.verdict === 'true_positive') return 'Mitigated';
   return a.acknowledged ? 'Investigating' : 'Active';
 }
 
+async function readError(res: Response, fallback: string): Promise<string> {
+  const body = await res.json().catch(() => null);
+  return body?.error?.message || body?.error || fallback;
+}
+
 export default function ThreatMap() {
+  const [, navigate] = useHashRoute();
   const alerts = useLiveAlerts();
   const toast = useToastContext();
   const { session } = useSession() ?? {};
   const isAdmin = session?.role === 'admin';
+
   const [overrideStatuses, setOverrideStatuses] = useState<Record<string, ThreatEvent['status']>>({});
+  const [quarantinedMacs, setQuarantinedMacs] = useState<Record<string, { mode: string; reason: string }>>({});
+  const [containmentMode, setContainmentMode] = useState<string>('dry_run');
+  const [profiles, setProfiles] = useState<Record<string, ThreatProfileSummary>>({});
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [severityFilter, setSeverityFilter] = useState<string>('all');
+  const [showHistory, setShowHistory] = useState(false);
 
-  const threats: ThreatEvent[] = useMemo(() => {
+  const refreshSecurityState = useCallback(async () => {
+    try {
+      const [cRes, tRes] = await Promise.all([
+        fetch('/api/containment', { signal: AbortSignal.timeout(4000) }),
+        fetch('/api/threats', { signal: AbortSignal.timeout(4000) }),
+      ]);
+      if (cRes.ok) {
+        const cData = (await cRes.json()) as ContainmentSnapshot;
+        if (cData.policy?.mode) setContainmentMode(cData.policy.mode);
+        const map: Record<string, { mode: string; reason: string }> = {};
+        for (const q of cData.quarantines ?? []) {
+          if (q.active) map[q.mac.toUpperCase()] = { mode: q.mode, reason: q.reason };
+        }
+        setQuarantinedMacs(map);
+      }
+      if (tRes.ok) {
+        const tList = (await tRes.json()) as ThreatProfileSummary[];
+        if (Array.isArray(tList)) {
+          const map: Record<string, ThreatProfileSummary> = {};
+          for (const p of tList) map[p.bssid.toUpperCase()] = p;
+          setProfiles(map);
+        }
+      }
+    } catch {
+      /* Next poll cycle recovers transient network glitches */
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const poll = async () => {
+      if (!cancelled) await refreshSecurityState();
+      if (!cancelled) setTimeout(poll, 4000);
+    };
+    poll();
+    return () => { cancelled = true; };
+  }, [refreshSecurityState]);
+
+  const threats: EnrichedThreat[] = useMemo(() => {
     return alerts.map((a, i) => {
-      const bssidMatch = a.detail?.match(/BSSID:\s*([0-9A-Fa-f:]{17})/i);
-      const ssidMatch = a.detail?.match(/SSID:\s*([^|\n]+)/i);
-      const chMatch = a.detail?.match(/CH:\s*(\d+)/i);
+      const attackerMac = extractAttackerMac(a);
+      const hasValidMac = isActionableMac(attackerMac);
+      const ssidMatch = a.detail?.match(/SSID:\s*['"]?([^|'\n"]+)/i);
+      const chMatch = a.detail?.match(/(?:CH|channel):\s*(\d+)/i);
+      const dstMatch = a.detail?.match(/(?:DST|Target):\s*([0-9A-Fa-f:]{17})/i);
+      const quarantined = hasValidMac && Boolean(quarantinedMacs[attackerMac]);
 
       return {
         id: a.id || `th-${i}`,
         attackName: a.title,
         severity: a.severity,
-        targetMac: 'Broadcast / All Clients',
-        attackerMac: a.bssid || (bssidMatch ? bssidMatch[1].toUpperCase() : 'Unknown MAC'),
-        ssid: ssidMatch ? ssidMatch[1].trim() : '(Scanned Network)',
-        channel: chMatch ? parseInt(chMatch[1], 10) : 6,
+        targetMac: dstMatch ? dstMatch[1].toUpperCase() : 'Broadcast / Clients',
+        attackerMac,
+        ssid: ssidMatch ? ssidMatch[1].trim() : '(Observed Network)',
+        channel: chMatch ? parseInt(chMatch[1], 10) : 0,
         detectedAt: a.time,
         aiConfidencePct: a.severity === 'Critical' ? 96 : a.severity === 'High' ? 88 : 74,
-        status: overrideStatuses[a.id] || serverStatus(a),
+        status: overrideStatuses[a.id] || serverStatus(a, quarantined),
+        detail: a.detail,
+        detector: a.detector,
+        verdict: a.verdict,
+        acknowledged: a.acknowledged,
+        hasValidMac,
       };
     });
-  }, [alerts, overrideStatuses]);
+  }, [alerts, overrideStatuses, quarantinedMacs]);
+
+  const isHistoricalOrDemo = (t: EnrichedThreat) =>
+    t.detector === 'simulator' ||
+    t.attackName.includes('(Simulated)') ||
+    Boolean(t.acknowledged) ||
+    t.status === 'Ignored';
+
+  const openThreatCount = useMemo(
+    () => threats.filter((t) => !isHistoricalOrDemo(t)).length,
+    [threats],
+  );
 
   const filteredThreats = useMemo(() => {
-    let result = threats;
+    let result = showHistory ? threats : threats.filter((t) => !isHistoricalOrDemo(t));
     if (severityFilter !== 'all') {
-      result = result.filter(t => t.severity === severityFilter);
+      result = result.filter((t) => t.severity === severityFilter);
     }
     if (search.trim()) {
       const q = search.toLowerCase();
-      result = result.filter(t =>
-        t.attackName.toLowerCase().includes(q) ||
-        t.attackerMac.toLowerCase().includes(q) ||
-        t.ssid.toLowerCase().includes(q)
+      result = result.filter(
+        (t) =>
+          t.attackName.toLowerCase().includes(q) ||
+          t.attackerMac.toLowerCase().includes(q) ||
+          t.ssid.toLowerCase().includes(q) ||
+          t.detail.toLowerCase().includes(q),
       );
     }
     return result;
-  }, [threats, severityFilter, search]);
+  }, [threats, showHistory, severityFilter, search]);
 
-  // Investigating/Mitigated acknowledge the alert; Ignored records a false-positive verdict.
-  const updateStatus = async (id: string, status: ThreatEvent['status']) => {
-    const alertId = Number(id);
-    if (!Number.isInteger(alertId) || alertId <= 0) {
-      toast.show('This alert has no stored id yet; refresh and try again', 'error');
-      return;
-    }
-    const res = status === 'Ignored' ? await setVerdict(alertId, 'false_positive') : await ackAlert(alertId);
-    if (status === 'Ignored' && res.ok) await ackAlert(alertId);
-    if (res.ok) {
-      setOverrideStatuses((prev) => ({ ...prev, [id]: status }));
-      toast.show(`Threat ${status.toLowerCase()}`, 'success');
-    } else {
-      toast.show(`Update failed: ${res.error}`, 'error');
-    }
-  };
+  const inspectedThreat = useMemo(
+    () => threats.find((t) => t.id === selectedId) ?? null,
+    [threats, selectedId],
+  );
 
-  const confirmAttack = (threat: ThreatEvent) => {
-    // Determine attack label from the alert title
-    let label = 'Unknown';
-    const title = threat.attackName.toLowerCase();
-    if (title.includes('deauth')) label = 'Deauth_Flood';
-    else if (title.includes('evil twin') || title.includes('rogue')) label = 'Evil_Twin';
-    else if (title.includes('auth') || title.includes('assoc')) label = 'Auth_Flood';
-    else if (title.includes('karma')) label = 'Evil_Twin';
-    else if (title.includes('krack')) label = 'Krack';
-    else if (title.includes('kr00k')) label = 'Kr00k';
-    else if (title.includes('sequence') || title.includes('spoof')) label = 'Deauth_Flood';
+  const investigateThreat = async (threat: EnrichedThreat) => {
+    setSelectedId(threat.id);
+    if (threat.acknowledged) return;
 
     const alertId = Number(threat.id);
+    if (!Number.isInteger(alertId) || alertId <= 0) return;
+
+    setBusyId(threat.id);
+    try {
+      const res = await ackAlert(alertId);
+      if (res.ok) {
+        setOverrideStatuses((prev) => ({ ...prev, [threat.id]: 'Investigating' }));
+      } else {
+        toast.show(`Acknowledge failed: ${res.error}`, 'error');
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const confirmAttack = async (threat: EnrichedThreat) => {
+    const alertId = Number(threat.id);
     if (!Number.isInteger(alertId) || alertId <= 0) {
-      toast.show('This alert has no stored id yet; refresh and try again', 'error');
+      toast.show('Alert has no persisted database id yet; retry after refresh', 'error');
       return;
     }
-    // Records the analyst verdict. It is not a training sample: no feature vector is stored with rule alerts.
-    setVerdict(alertId, 'true_positive', label === 'Unknown' ? undefined : label).then((res) => {
-      if (res.ok) {
-        toast.show(`Confirmed as a true positive${label === 'Unknown' ? '' : ` (${label})`}`, 'success');
-        updateStatus(threat.id, 'Mitigated');
-      } else {
-        toast.show(`Failed to confirm: ${res.error}`, 'error');
+
+    const label = inferAttackLabel(threat.attackName);
+    setBusyId(threat.id);
+    try {
+      const res = await setVerdict(alertId, 'true_positive', label);
+      if (!res.ok) {
+        toast.show(`Confirm failed: ${res.error}`, 'error');
+        return;
       }
-    });
+      await ackAlert(alertId);
+
+      let intelMsg = '';
+      if (threat.hasValidMac) {
+        const intelRes = await fetch(`/api/intel/${encodeURIComponent(threat.attackerMac)}/blacklist`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: `Confirmed ${threat.attackName}` }),
+        });
+        if (intelRes.ok) intelMsg = ` + blacklisted ${threat.attackerMac} in Threat Intel`;
+      }
+
+      setOverrideStatuses((prev) => ({ ...prev, [threat.id]: 'Mitigated' }));
+      toast.show(`Confirmed true positive${label ? ` (${label})` : ''}${intelMsg}`, 'success');
+      await refreshSecurityState();
+    } finally {
+      setBusyId(null);
+    }
   };
+
+  const ignoreThreat = async (threat: EnrichedThreat) => {
+    const alertId = Number(threat.id);
+    if (!Number.isInteger(alertId) || alertId <= 0) {
+      toast.show('Alert has no persisted database id yet; retry after refresh', 'error');
+      return;
+    }
+
+    setBusyId(threat.id);
+    try {
+      const res = await setVerdict(alertId, 'false_positive');
+      if (!res.ok) {
+        toast.show(`Update failed: ${res.error}`, 'error');
+        return;
+      }
+      await ackAlert(alertId);
+      setOverrideStatuses((prev) => ({ ...prev, [threat.id]: 'Ignored' }));
+      toast.show('Marked as false positive and acknowledged', 'success');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const blockOrReleaseThreat = async (threat: EnrichedThreat) => {
+    if (!threat.hasValidMac) {
+      setSelectedId(threat.id);
+      toast.show('No attacker MAC could be resolved from this alert for quarantine', 'warning');
+      return;
+    }
+
+    const isQuarantined = Boolean(quarantinedMacs[threat.attackerMac]);
+    setBusyId(threat.id);
+    try {
+      if (isQuarantined) {
+        const res = await fetch('/api/containment/release', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mac: threat.attackerMac }),
+        });
+        if (!res.ok) {
+          toast.show(await readError(res, 'Release quarantine failed'), 'error');
+          return;
+        }
+        toast.show(`Released quarantine for ${threat.attackerMac}`, 'info');
+        setOverrideStatuses((prev) => ({ ...prev, [threat.id]: 'Investigating' }));
+      } else {
+        const res = await fetch('/api/containment/block', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mac: threat.attackerMac,
+            reason: threat.attackName.slice(0, 200),
+            source: 'threat_map',
+            score: threat.aiConfidencePct,
+          }),
+        });
+        if (!res.ok) {
+          toast.show(await readError(res, 'Quarantine failed'), 'error');
+          return;
+        }
+        const out = await res.json().catch(() => ({}));
+        const alertId = Number(threat.id);
+        if (Number.isInteger(alertId) && alertId > 0) {
+          await setVerdict(alertId, 'true_positive', inferAttackLabel(threat.attackName));
+          await ackAlert(alertId);
+        }
+        setOverrideStatuses((prev) => ({ ...prev, [threat.id]: 'Mitigated' }));
+        toast.show(`Quarantined ${threat.attackerMac} (${out.mode || containmentMode})`, 'warning');
+      }
+      await refreshSecurityState();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const inspectedProfile = inspectedThreat?.hasValidMac ? profiles[inspectedThreat.attackerMac] : undefined;
+  const inspectedQuarantine = inspectedThreat?.hasValidMac ? quarantinedMacs[inspectedThreat.attackerMac] : undefined;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Threat Map ({filteredThreats.length})</h1>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="text-xl font-semibold">
+              Active Threats{filteredThreats.length > 0 ? ` (${filteredThreats.length})` : ''}
+            </h1>
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${
+                containmentMode === 'enforce'
+                  ? 'bg-red-500/12 text-red-300 border-red-500/35'
+                  : 'bg-sky-500/12 text-sky-300 border-sky-500/30'
+              }`}
+            >
+              {containmentMode === 'enforce' ? 'Auto-Block Active' : 'Alert-Only Mode'}
+            </span>
+          </div>
           <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-            Active attack events detected on scanned channels.
+            Review suspicious Wi-Fi activity, inspect device evidence, and isolate threats.
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -134,6 +377,17 @@ export default function ThreatMap() {
             <option value="High">High</option>
             <option value="Medium">Medium</option>
           </select>
+          <button
+            type="button"
+            onClick={() => setShowHistory((v) => !v)}
+            className={`h-[30px] px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+              showHistory
+                ? 'bg-sky-500/15 border-sky-400/45 text-sky-300'
+                : 'bg-[var(--color-card)] border-[var(--color-border)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)]'
+            }`}
+          >
+            {showHistory ? `Showing All (${threats.length})` : `Active Only (${openThreatCount})`}
+          </button>
         </div>
       </div>
 
@@ -142,87 +396,210 @@ export default function ThreatMap() {
           <ShieldCheck size={36} className="mx-auto text-[var(--color-accent-green)] mb-3 opacity-80" />
           <h3 className="text-base font-semibold">No Active Threats</h3>
           <p className="text-xs text-[var(--color-text-muted)] max-w-md mx-auto mt-1 leading-relaxed">
-            {search || severityFilter !== 'all' ? 'No threats match your filters.' : 'The detection engine is monitoring. Threats appear here upon detection.'}
+            {search || severityFilter !== 'all'
+              ? 'No threats match your current filters.'
+              : threats.length > 0 && !showHistory
+                ? `No open live threats. ${threats.length} acknowledged or demo record(s) are in history.`
+                : 'Monitoring is clean. New threats will appear here immediately when detected.'}
           </p>
+          {!showHistory && threats.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowHistory(true)}
+              className="mt-4 h-8 px-3.5 rounded-lg text-xs font-medium border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] cursor-pointer"
+            >
+              Show {threats.length} Historical / Demo Records
+            </button>
+          )}
         </Card>
       ) : (
         <>
-        {/* Timeline strip */}
-        <Card className="p-3 overflow-x-auto" delay={0.03}>
-          <div className="flex items-center gap-1 min-w-max">
-            {filteredThreats.slice(0, 20).map((t, i) => (
-              <div key={i} className="flex flex-col items-center gap-1 min-w-[40px]" title={`${t.detectedAt} - ${t.attackName}`}>
-                <span className={`w-3 h-3 rounded-full shrink-0 ${
-                  t.severity === 'Critical' ? 'bg-red-500' : t.severity === 'High' ? 'bg-orange-500' : 'bg-yellow-500'
-                }`} />
-                <span className="text-[8px] text-[var(--color-text-muted)] data-mono">{t.detectedAt.split(' ').pop()?.slice(0, 5)}</span>
-              </div>
-            ))}
-            {filteredThreats.length > 20 && <span className="text-[9px] text-[var(--color-text-muted)] ml-2">+{filteredThreats.length - 20} more</span>}
-          </div>
-        </Card>
+          <Card className="p-3 overflow-x-auto" delay={0.03}>
+            <div className="flex items-center gap-1 min-w-max">
+              {filteredThreats.slice(0, 20).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setSelectedId(t.id)}
+                  className={`flex flex-col items-center gap-1 min-w-[42px] px-1 py-0.5 rounded transition-colors ${
+                    selectedId === t.id ? 'bg-[var(--color-accent-blue)]/15' : 'hover:bg-[var(--color-bg)]'
+                  }`}
+                  title={`${t.detectedAt} - ${t.attackName} (${t.attackerMac})`}
+                >
+                  <span
+                    className={`w-3 h-3 rounded-full shrink-0 ${
+                      t.severity === 'Critical' ? 'bg-red-500' : t.severity === 'High' ? 'bg-orange-500' : 'bg-yellow-500'
+                    }`}
+                  />
+                  <span className="text-[8px] text-[var(--color-text-muted)] data-mono">{t.detectedAt.split(' ').pop()?.slice(0, 5)}</span>
+                </button>
+              ))}
+              {filteredThreats.length > 20 && <span className="text-[9px] text-[var(--color-text-muted)] ml-2">+{filteredThreats.length - 20} more</span>}
+            </div>
+          </Card>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {filteredThreats.slice(0, 50).map((t, i) => (
-            <Card key={t.id} className="p-5" delay={0.03 * i}>
-              <div className="flex items-start justify-between mb-4">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-lg bg-[var(--color-accent-danger)]/10 flex items-center justify-center">
-                    <ShieldAlert size={17} className="text-[var(--color-accent-danger)]" />
+          {inspectedThreat && (
+            <Card className="p-5 border-[var(--color-accent-blue)]/40" delay={0}>
+              <div className="flex items-start justify-between gap-3 mb-3">
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-sm font-semibold">Investigation: {inspectedThreat.attackName}</h3>
+                    <StatusBadge status={inspectedThreat.severity} />
+                    {inspectedQuarantine && (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold data-mono bg-red-500/15 text-red-400 border border-red-500/30">
+                        QUARANTINED ({inspectedQuarantine.mode})
+                      </span>
+                    )}
                   </div>
-                  <div>
-                    <h3 className="text-sm font-semibold">{t.attackName}</h3>
-                    <p className="text-xs text-[var(--color-text-muted)]">{t.ssid}</p>
+                  <p className="text-xs text-[var(--color-text-muted)] mt-1 data-mono">
+                    Attacker: {inspectedThreat.attackerMac} • Detector: {inspectedThreat.detector || 'engine'} • Verdict: {inspectedThreat.verdict || 'pending'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(null)}
+                  className="p-1 rounded text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
+                  aria-label="Close investigation panel"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <p className="text-xs text-[var(--color-text-secondary)] bg-[var(--color-bg)] border border-[var(--color-border-soft)] rounded p-3 mb-3 leading-relaxed">
+                {inspectedThreat.detail}
+              </p>
+
+              {inspectedProfile && (
+                <div className="mb-3 space-y-2">
+                  <div className="flex flex-wrap items-center gap-3 text-xs data-mono">
+                    <span>Composite Threat Score: <strong>{inspectedProfile.score.toFixed(0)}/100</strong></span>
+                    {inspectedProfile.attack_tactic && <span className="text-[var(--color-accent-blue)]">{inspectedProfile.attack_tactic}</span>}
+                    {inspectedProfile.correlation_active && <span className="text-amber-400">Multi-source correlation active</span>}
                   </div>
+                  {inspectedProfile.evidence.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {inspectedProfile.evidence.slice(-4).map((ev, idx) => (
+                        <div key={idx} className="text-[11px] px-2.5 py-1.5 rounded bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
+                          <span className="data-mono text-[var(--color-accent-blue)]">[{ev.source} +{ev.weight.toFixed(0)}]</span>{' '}
+                          <span className="text-[var(--color-text-secondary)]">{ev.description}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <StatusBadge status={t.severity} />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 text-sm mb-4">
-                <InfoRow icon={Crosshair} label="Target MAC" value={t.targetMac} mono />
-                <InfoRow icon={Crosshair} label="Attacker BSSID" value={t.attackerMac} mono />
-                <InfoRow icon={Wifi} label="Channel" value={String(t.channel)} mono />
-                <InfoRow icon={Clock} label="Detected At" value={t.detectedAt} mono />
-                <InfoRow icon={Gauge} label="AI Confidence" value={`${t.aiConfidencePct}%`} mono />
-                <InfoRow icon={ShieldAlert} label="Status" value="" custom={<StatusBadge status={t.status} />} />
-              </div>
-
-              {isAdmin ? (
-                <div className="flex items-center gap-2 pt-3 border-t border-[var(--color-border-soft)] flex-wrap">
-                  <ActionButton
-                    icon={Eye}
-                    label="Investigate"
-                    onClick={() => updateStatus(t.id, 'Investigating')}
-                    active={t.status === 'Investigating'}
-                  />
-                  <ActionButton
-                    icon={ShieldCheck}
-                    label="Confirm Attack"
-                    onClick={() => confirmAttack(t)}
-                    active={false}
-                  />
-                  <ActionButton
-                    icon={EyeOff}
-                    label="Ignore"
-                    onClick={() => updateStatus(t.id, 'Ignored')}
-                    active={t.status === 'Ignored'}
-                  />
-                  <ActionButton
-                    icon={Ban}
-                    label="Block"
-                    onClick={() => updateStatus(t.id, 'Mitigated')}
-                    active={t.status === 'Mitigated'}
-                    danger
-                  />
-                </div>
-              ) : (
-                <p className="text-[11px] text-[var(--color-text-muted)] pt-3 border-t border-[var(--color-border-soft)]">
-                  Sign in as an administrator to acknowledge, classify, or mitigate threats.
-                </p>
               )}
+
+              <div className="flex items-center gap-2 flex-wrap text-xs">
+                <button
+                  type="button"
+                  onClick={() => navigate('intel')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)]"
+                >
+                  <ExternalLink size={12} /> Open Threat Intel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('scoring')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)]"
+                >
+                  <ExternalLink size={12} /> Open Threat Scores
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('ai')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)]"
+                >
+                  <ExternalLink size={12} /> Open AI &amp; False-Positive Controls
+                </button>
+              </div>
             </Card>
-          ))}
-        </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {filteredThreats.slice(0, 50).map((t, i) => {
+              const isQuarantined = t.hasValidMac && Boolean(quarantinedMacs[t.attackerMac]);
+              const isBusy = busyId === t.id;
+              return (
+                <Card key={t.id} className="p-5" delay={0.03 * i}>
+                  <div className="flex items-start justify-between mb-4">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-lg bg-[var(--color-accent-danger)]/10 flex items-center justify-center">
+                        <ShieldAlert size={17} className="text-[var(--color-accent-danger)]" />
+                      </div>
+                      <div>
+                        <h3 className="text-sm font-semibold">{t.attackName}</h3>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="text-xs text-[var(--color-text-muted)]">{t.ssid}</p>
+                          {isQuarantined && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold data-mono bg-red-500/15 text-red-400 border border-red-500/30">
+                              QUARANTINED
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <StatusBadge status={t.severity} />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3 text-sm mb-4">
+                    <InfoRow icon={Crosshair} label="Target MAC" value={t.targetMac} mono />
+                    <InfoRow icon={Crosshair} label="Attacker BSSID" value={t.attackerMac} mono />
+                    <InfoRow icon={Wifi} label="Channel" value={t.channel > 0 ? String(t.channel) : '—'} mono />
+                    <InfoRow icon={Clock} label="Detected At" value={t.detectedAt} mono />
+                    <InfoRow icon={Gauge} label="Severity Score" value={`${t.aiConfidencePct}%`} mono />
+                    <InfoRow icon={ShieldAlert} label="Status" value="" custom={<StatusBadge status={t.status} />} />
+                  </div>
+
+                  {isAdmin ? (
+                    <div className="flex items-center gap-2 pt-3 border-t border-[var(--color-border-soft)] flex-wrap">
+                      <ActionButton
+                        icon={Eye}
+                        label="Investigate"
+                        onClick={() => investigateThreat(t)}
+                        active={selectedId === t.id || t.status === 'Investigating'}
+                        disabled={isBusy}
+                      />
+                      <ActionButton
+                        icon={ShieldCheck}
+                        label="Confirm Attack"
+                        onClick={() => confirmAttack(t)}
+                        active={t.verdict === 'true_positive'}
+                        disabled={isBusy}
+                      />
+                      <ActionButton
+                        icon={EyeOff}
+                        label="Ignore"
+                        onClick={() => ignoreThreat(t)}
+                        active={t.status === 'Ignored'}
+                        disabled={isBusy}
+                      />
+                      <ActionButton
+                        icon={isQuarantined ? Unlock : Ban}
+                        label={isQuarantined ? 'Release' : 'Quarantine'}
+                        onClick={() => blockOrReleaseThreat(t)}
+                        active={isQuarantined}
+                        danger={!isQuarantined}
+                        disabled={isBusy}
+                      />
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between gap-2 pt-3 border-t border-[var(--color-border-soft)]">
+                      <p className="text-[11px] text-[var(--color-text-muted)]">
+                        Admin sign-in required for containment or verdicts.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(t.id)}
+                        className="text-xs text-[var(--color-accent-blue)] hover:underline"
+                      >
+                        Inspect details
+                      </button>
+                    </div>
+                  )}
+                </Card>
+              );
+            })}
+          </div>
         </>
       )}
     </div>
@@ -259,22 +636,28 @@ function ActionButton({
   onClick,
   active,
   danger,
+  disabled,
 }: {
   icon: typeof Eye;
   label: string;
   onClick: () => void;
   active?: boolean;
   danger?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <button
+      type="button"
+      disabled={disabled}
       onClick={onClick}
-      className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-accent-blue)] ${
+      className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-accent-blue)] ${
         active
           ? danger
             ? 'bg-[var(--color-accent-danger)] text-white'
             : 'bg-[var(--color-accent-blue)] text-white'
-          : 'bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] hover:border-[var(--color-border-soft)]'
+          : danger
+            ? 'bg-[var(--color-accent-danger)]/15 border border-[var(--color-accent-danger)]/35 text-[var(--color-accent-danger)] hover:bg-[var(--color-accent-danger)]/25'
+            : 'bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] hover:border-[var(--color-border-soft)]'
       }`}
     >
       <Icon size={13} />

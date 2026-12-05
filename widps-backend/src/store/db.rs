@@ -612,12 +612,6 @@ impl Database {
     }
 
 
-    /// (chained records, valid, broken) for the report; see verify_alert_chain for details.
-    pub fn audit_alert_integrity(&self) -> (u32, u32, u32) {
-        let r = self.verify_alert_chain();
-        (r.chained, r.valid, r.broken)
-    }
-
     pub fn save_setting(&self, key: &str, value_json: &str) -> Result<(), String> {
         self.conn
             .execute(

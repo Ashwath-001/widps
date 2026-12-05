@@ -82,9 +82,11 @@ export default function LiveTraffic() {
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-xl font-semibold">Live Traffic</h1>
+        <h1 className="text-xl font-semibold">Wi-Fi Traffic</h1>
         <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-          Frame capture rates and spectrum analysis from {status.interfaceName || 'the monitor interface'}.
+          {status.monitoringActive
+            ? `Live packet volume and channel activity on ${status.interfaceName}.`
+            : 'Live packet volume and channel activity across your wireless bands.'}
         </p>
       </div>
 

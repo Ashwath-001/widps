@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Search, X, SignalHigh, Radio, Shield, Wifi } from 'lucide-react';
 import Card from '../components/common/Card';
 import StatusBadge from '../components/common/StatusBadge';
-import { useScannedNetworks } from '../hooks/useLiveData';
+import { useScannedNetworks, useSystemStatus } from '../hooks/useLiveData';
 import { useToastContext } from '../hooks/useToastContext';
 import { useSession } from '../components/auth/SessionContext';
 import type { AccessPoint } from '../types';
@@ -64,6 +64,7 @@ function RssiSparkline({ history }: { history?: number[] }) {
 
 export default function LiveNetwork() {
   const accessPoints = useScannedNetworks();
+  const status = useSystemStatus();
   const toast = useToastContext();
   const { session } = useSession() ?? {};
   const isAdmin = session?.role === 'admin';
@@ -85,9 +86,11 @@ export default function LiveNetwork() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Live Scanned Networks</h1>
+          <h1 className="text-xl font-semibold">Wi-Fi Networks</h1>
           <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-            {accessPoints.length} wireless access points collected across scanned channels.
+            {accessPoints.length === 0
+              ? 'Waiting for nearby Wi-Fi networks'
+              : `${accessPoints.length} nearby ${accessPoints.length === 1 ? 'network' : 'networks'} detected`}
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -117,9 +120,11 @@ export default function LiveNetwork() {
       {accessPoints.length === 0 ? (
         <Card className="p-12 text-center" hover={false}>
           <Wifi size={36} className="mx-auto text-[var(--color-text-muted)] mb-3 opacity-50" />
-          <h3 className="text-base font-semibold">No Wireless Networks Collected Yet</h3>
+          <h3 className="text-base font-semibold">No Wi-Fi Networks Found Yet</h3>
           <p className="text-xs text-[var(--color-text-muted)] max-w-md mx-auto mt-1 leading-relaxed">
-            The WIDPS backend is scanning on <span className="data-mono text-[var(--color-accent-blue)]">wlan1mon</span>. Discovered wireless networks (SSID and BSSID) will populate here live in real-time.
+            {status.monitoringActive
+              ? <>Scanning wireless channels on <span className="data-mono text-[var(--color-accent-blue)]">{status.interfaceName}</span>. Nearby routers and access points will appear here automatically.</>
+              : 'Monitoring is currently in standby. Connect a monitor-mode Wi-Fi adapter to discover nearby access points and inspect their security.'}
           </p>
         </Card>
       ) : (
@@ -261,6 +266,38 @@ export default function LiveNetwork() {
                 className="w-full h-[34px] rounded-lg text-xs font-medium border border-green-500/35 text-green-400 hover:bg-green-500/10 flex items-center justify-center gap-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               >
                 <Shield size={12} /> Mark as Trusted (Whitelist)
+              </button>
+              <button
+                type="button"
+                disabled={!isAdmin}
+                onClick={async () => {
+                  try {
+                    const url = selected.isQuarantined ? '/api/containment/release' : '/api/containment/block';
+                    const payload = selected.isQuarantined
+                      ? { mac: selected.bssid }
+                      : { mac: selected.bssid, reason: `Manual block from Networks (${selected.ssid || 'Hidden'})`, source: 'networks', score: 90 };
+                    const r = await fetch(url, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify(payload),
+                    });
+                    const body = await r.json().catch(() => ({}));
+                    if (!r.ok) {
+                      toast.show(body?.error?.message || body?.error || 'Action failed', 'error');
+                      return;
+                    }
+                    toast.show(
+                      selected.isQuarantined ? `Released ${selected.bssid}` : `Quarantined ${selected.bssid}`,
+                      selected.isQuarantined ? 'info' : 'warning'
+                    );
+                    setSelected(null);
+                  } catch {
+                    toast.show('Sensor unreachable', 'error');
+                  }
+                }}
+                className="w-full h-[34px] rounded-lg text-xs font-medium border border-amber-500/35 text-amber-300 hover:bg-amber-500/10 flex items-center justify-center gap-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <Shield size={12} /> {selected.isQuarantined ? 'Release Quarantine' : 'Quarantine Device'}
               </button>
               <button
                 type="button"

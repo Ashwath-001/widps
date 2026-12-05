@@ -134,7 +134,7 @@ export default function SystemLogs() {
             System Logs
           </h1>
           <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-            Structured JSON logs from all WIDPS services (ECS-compatible).
+            Service activity and diagnostic logs from the monitoring engine.
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">

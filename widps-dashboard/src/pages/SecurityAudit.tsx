@@ -72,10 +72,10 @@ export default function SecurityAudit() {
         <div>
           <h1 className="text-xl font-semibold flex items-center gap-2">
             <Lock size={20} className="text-[var(--color-accent-green)]" />
-            Security & Audit
+            Security &amp; Integrity
           </h1>
           <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-            Alert integrity verification, SIEM forwarding status, and system security.
+            Tamper-proof audit verification, alert forwarding, and access security.
           </p>
         </div>
         <button

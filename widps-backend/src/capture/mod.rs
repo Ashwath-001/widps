@@ -11,14 +11,29 @@ use pcap::{Active, Capture};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
-/// BPF filter keeping 802.11 management frames and EAPOL (0x888e) 4-way handshake frames.
 const CAPTURE_BPF_FILTER: &str = "type mgt or (type data and ether proto 0x888e)";
 const MANAGEMENT_ONLY_FILTER: &str = "type mgt";
-/// Frames buffered between the capture thread and the processing thread (~1-2 MB of management frames).
 pub const FRAME_QUEUE_CAPACITY: usize = 4096;
-const REOPEN_INTERVAL: Duration = Duration::from_secs(2);
+const REOPEN_INTERVAL: Duration = Duration::from_secs(5);
+
+static LAST_OPEN_ERR: Mutex<Option<String>> = Mutex::new(None);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenMonitorError {
+    PermissionDenied(String),
+    Unavailable(String),
+}
+
+fn is_permission_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("cap_net_raw")
+        || lower.contains("operation not permitted")
+        || lower.contains("permission denied")
+        || lower.contains("eperm")
+}
 
 /// One frame copied out of libpcap's buffer, with the channel and the kernel capture time.
 pub struct CapturedFrame {
@@ -27,7 +42,8 @@ pub struct CapturedFrame {
     pub ts: f64,
 }
 
-pub fn open_monitor(iface: &str) -> Option<Capture<Active>> {
+/// Attempts to open `iface` for raw 802.11 capture without emitting log lines.
+pub fn try_open_monitor(iface: &str) -> Result<Capture<Active>, OpenMonitorError> {
     match Capture::from_device(iface) {
         Ok(builder) => match builder.immediate_mode(true).open() {
             Ok(mut cap) => {
@@ -37,20 +53,79 @@ pub fn open_monitor(iface: &str) -> Option<Capture<Active>> {
                         crate::log_warn!("capture", "Could not apply BPF filter", "filter" => MANAGEMENT_ONLY_FILTER, "error" => e.to_string());
                     }
                 }
-                Some(cap)
+                if let Ok(mut last) = LAST_OPEN_ERR.lock() {
+                    *last = None;
+                }
+                Ok(cap)
             }
             Err(e) => {
-                eprintln!("[capture] Failed to open capture on '{}': {}", iface, e);
-                crate::log_error!("capture", "Failed to open monitor capture", "interface" => iface, "error" => e.to_string());
-                None
+                let msg = e.to_string();
+                if is_permission_error(&msg) {
+                    Err(OpenMonitorError::PermissionDenied(msg))
+                } else {
+                    Err(OpenMonitorError::Unavailable(msg))
+                }
             }
         },
-        Err(e) => {
-            eprintln!("[capture] Interface '{}' not found: {}", iface, e);
-            crate::log_warn!("capture", "Monitor interface not found", "interface" => iface, "error" => e.to_string());
-            None
+        Err(e) => Err(OpenMonitorError::Unavailable(e.to_string())),
+    }
+}
+
+/// Attempts to open `iface` and logs once per distinct failure state (suppressing repeated poll spam).
+pub fn open_monitor_once(iface: &str) -> Result<Capture<Active>, OpenMonitorError> {
+    match try_open_monitor(iface) {
+        Ok(cap) => Ok(cap),
+        Err(err) => {
+            let key = match &err {
+                OpenMonitorError::PermissionDenied(m) => format!("perm:{}:{}", iface, m),
+                OpenMonitorError::Unavailable(m) => format!("unavail:{}:{}", iface, m),
+            };
+            let should_log = LAST_OPEN_ERR
+                .lock()
+                .map(|mut last| {
+                    if last.as_deref() == Some(&key) {
+                        false
+                    } else {
+                        *last = Some(key);
+                        true
+                    }
+                })
+                .unwrap_or(true);
+
+            if should_log {
+                match &err {
+                    OpenMonitorError::PermissionDenied(msg) => {
+                        eprintln!(
+                            "[capture] Capture on '{}' requires CAP_NET_RAW ({}). Staying in standby. Fix: sudo setcap cap_net_raw,cap_net_admin=eip <widps-binary>",
+                            iface, msg
+                        );
+                        crate::log_warn!(
+                            "capture",
+                            "Live capture requires CAP_NET_RAW; sensor staying in standby",
+                            "interface" => iface,
+                            "hint" => "sudo setcap cap_net_raw,cap_net_admin=eip <widps-binary>",
+                            "error" => msg.clone()
+                        );
+                    }
+                    OpenMonitorError::Unavailable(msg) => {
+                        eprintln!("[capture] Monitor interface '{}' unavailable: {} (waiting in standby)", iface, msg);
+                        crate::log_info!(
+                            "capture",
+                            "Monitor interface not attached; waiting in standby",
+                            "interface" => iface,
+                            "detail" => msg.clone()
+                        );
+                    }
+                }
+            }
+            Err(err)
         }
     }
+}
+
+#[allow(dead_code)]
+pub fn open_monitor(iface: &str) -> Option<Capture<Active>> {
+    open_monitor_once(iface).ok()
 }
 
 /// Hands each frame to `tx` without ever blocking; a full queue drops the frame and counts it.
@@ -88,7 +163,7 @@ pub fn run(iface: &str, mut cap: Capture<Active>, tx: SyncSender<CapturedFrame>,
                 drop(cap);
                 cap = loop {
                     std::thread::sleep(REOPEN_INTERVAL);
-                    if let Some(c) = open_monitor(iface) {
+                    if let Ok(c) = open_monitor_once(iface) {
                         break c;
                     }
                 };
@@ -119,5 +194,12 @@ mod tests {
         assert_eq!(rx.try_iter().count(), 8);
         drop(rx);
         assert!(!offer(&tx, CapturedFrame { data: vec![], channel: 1, ts: 0.0 }, &rt), "a closed queue stops the capture loop");
+    }
+
+    #[test]
+    fn permission_errors_are_detected_for_clean_standby() {
+        assert!(is_permission_error("libpcap error: Attempt to create packet socket failed - CAP_NET_RAW may be required"));
+        assert!(is_permission_error("Operation not permitted"));
+        assert!(!is_permission_error("No such device"));
     }
 }

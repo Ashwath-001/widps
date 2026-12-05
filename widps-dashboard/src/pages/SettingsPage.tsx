@@ -475,9 +475,9 @@ export default function SettingsPage() {
     <div className="space-y-6 w-full">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Sensor & Console Settings</h1>
+          <h1 className="text-xl font-semibold">Settings</h1>
           <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-            Live runtime capture parameters, detector sensitivity, trusted AP whitelist, alerting diagnostics, and database lifecycle.
+            Configure Wi-Fi scanning, alert sensitivity, trusted networks, notifications, and data retention.
           </p>
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
@@ -718,13 +718,13 @@ export default function SettingsPage() {
                 </p>
               </div>
               <span
-                className={`text-[11px] data-mono px-2.5 py-1 rounded-full border self-start sm:self-auto ${
+                className={`text-[11px] font-medium px-2.5 py-1 rounded-full border self-start sm:self-auto ${
                   containPolicy.mode === 'enforce'
                     ? 'bg-red-500/12 text-red-300 border-red-500/35'
                     : 'bg-sky-500/12 text-sky-300 border-sky-500/30'
                 }`}
               >
-                {containPolicy.mode === 'enforce' ? 'Enforce Mode' : 'Dry-Run Audit'}
+                {containPolicy.mode === 'enforce' ? 'Auto-Block Active' : 'Alert-Only Mode'}
               </span>
             </div>
 
@@ -738,8 +738,8 @@ export default function SettingsPage() {
                   onChange={(e) => setContainPolicy((p) => ({ ...p, mode: e.target.value as 'dry_run' | 'enforce' }))}
                   className="w-full h-9 px-2.5 rounded-lg bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)] disabled:opacity-50"
                 >
-                  <option value="dry_run">Dry-Run (Audit &amp; Alert Only)</option>
-                  <option value="enforce">Enforce (Dispatch Controller Hook)</option>
+                  <option value="dry_run">Alert-Only (Audit &amp; Notify)</option>
+                  <option value="enforce">Auto-Block (Enforce Quarantine)</option>
                 </select>
               </div>
 

@@ -482,8 +482,6 @@ async fn stream(State(st): State<AppState>, req: Request) -> Response {
         .unwrap()
 }
 
-// ---------------------------------------------------------------- /api/v1 typed routes
-
 fn parse_id(c: &Ctx, raw: &str) -> Result<i64, Response> {
     raw.parse::<i64>().ok().filter(|v| *v > 0).ok_or_else(|| c.err(ApiError::bad_request("invalid_id", "alert id must be a positive integer")))
 }
@@ -1431,6 +1429,9 @@ mod tests {
         let no_feat_url = format!("/api/ai/predictions/{}/benign", pid_without_features);
         let (s, err) = json_of(&st, write(&no_feat_url, &admin, "{}")).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{}", err);
+
+        let (s, bad_mac) = json_of(&st, write(&url, &admin, r#"{"bssid":"not-a-mac"}"#)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{}", bad_mac);
 
         let (s, res) = json_of(&st, write(&url, &admin, r#"{"whitelist":true,"ssid":"OfficeWiFi"}"#)).await;
         assert_eq!(s, StatusCode::OK, "{}", res);

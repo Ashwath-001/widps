@@ -80,10 +80,10 @@ export default function Honeypot() {
       <div>
         <h1 className="text-xl font-semibold flex items-center gap-2">
           <Bug size={20} className="text-[var(--color-accent-warning)]" />
-          Honeypot Deception System
+          Honeypot Traps
         </h1>
         <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-          Dynamic false-positive elimination via attacker confirmation traps.
+          Decoy networks that confirm malicious devices when they try to connect.
         </p>
       </div>
 

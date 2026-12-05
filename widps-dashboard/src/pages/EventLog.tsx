@@ -117,9 +117,11 @@ export default function EventLog() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Event Log</h1>
+          <h1 className="text-xl font-semibold">Event History</h1>
           <p className="text-sm text-[var(--color-text-secondary)] mt-0.5">
-            {filtered.length} events {severityFilter && `(${severityFilter})`} {query && `matching "${query}"`}
+            {filtered.length === 0
+              ? 'No events recorded yet'
+              : `${filtered.length} recorded ${filtered.length === 1 ? 'event' : 'events'}${severityFilter ? ` · ${severityFilter}` : ''}${query ? ` matching "${query}"` : ''}`}
           </p>
         </div>
         <button

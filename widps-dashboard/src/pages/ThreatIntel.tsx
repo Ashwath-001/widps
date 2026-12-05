@@ -237,10 +237,10 @@ export default function ThreatIntel() {
         <div>
           <h1 className="text-xl font-semibold flex items-center gap-2">
             <Shield size={20} className="text-[var(--color-accent-blue)]" />
-            Threat Intelligence
+            Device Reputation
           </h1>
           <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-            Device reputation scoring, IoC matching, and policy enforcement.
+            Track trusted routers, unknown devices, and blocked MAC addresses.
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
