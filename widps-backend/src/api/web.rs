@@ -85,10 +85,20 @@ pub fn router(state: AppState) -> Router {
 async fn request_id(mut req: Request, next: Next) -> Response {
     use argon2::password_hash::rand_core::{OsRng, RngCore};
     let id = format!("{:016x}", OsRng.next_u64());
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
     req.extensions_mut().insert(RequestId(id.clone()));
     let mut res = next.run(req).await;
     if let Ok(v) = HeaderValue::from_str(&id) {
         res.headers_mut().insert("x-request-id", v);
+    }
+    let code = res.status().as_u16();
+    if path != "/favicon.ico" {
+        if code >= 500 {
+            crate::log_error!("http", "HTTP server error", "method" => method.as_str(), "path" => path, "status" => code, "request_id" => id);
+        } else if matches!(code, 401 | 403 | 429) {
+            crate::log_warn!("security", "HTTP access denied or rate-limited", "method" => method.as_str(), "path" => path, "status" => code, "request_id" => id);
+        }
     }
     res
 }
@@ -785,6 +795,12 @@ mod tests {
         let db = Database::open(&dir.join("w.db").display().to_string());
         auth::create_user(&db, "admin", PW, Role::Admin, 0).unwrap();
         auth::create_user(&db, "viewer", PW, Role::Viewer, 0).unwrap();
+        let database = Arc::new(Mutex::new(db));
+        let containment = Arc::new(crate::detect::containment::ContainmentEngine::new(
+            crate::detect::containment::ContainmentPolicy::default(),
+            Arc::clone(&database),
+            None,
+        ));
         let ctx = ApiCtx {
             runtime: Arc::new(crate::api::legacy::RuntimeState::new("wlan1mon")),
             ap_store: Arc::new(Mutex::new(HashMap::new())),
@@ -796,8 +812,9 @@ mod tests {
             threat_scorer: Arc::new(Mutex::new(crate::detect::threat_scorer::ThreatScorer::new())),
             sse_broadcaster: Arc::new(Mutex::new(crate::api::sse::SseBroadcaster::new())),
             config_flags: Arc::new(crate::app::config::ConfigFlags::new()),
-            database: Arc::new(Mutex::new(db)),
+            database,
             webhook_config: Arc::new(Mutex::new(crate::api::webhook::WebhookConfig::default())),
+            containment,
         };
         AppState { ctx, auth: Arc::new(cfg) }
     }
@@ -1281,6 +1298,36 @@ mod tests {
         st.ctx.runtime.set_ml_running(true);
         let (_, v) = json_of(&st, authed("GET", "/api/status", &l).body(Body::empty()).unwrap()).await;
         assert_eq!((v["monitoringActive"].as_bool(), v["aiModelStatus"].as_str()), (Some(true), Some("Running (Random Forest)")));
+    }
+
+    #[tokio::test]
+    async fn containment_endpoints_enforce_rbac_and_lifecycle() {
+        let st = state();
+        let v = login_as(&st, "viewer").await;
+        let a = login_as(&st, "admin").await;
+
+        let (s, _) = json_of(&st, authed("GET", "/api/containment", &v).body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::OK);
+
+        let (s, _) = json_of(&st, write("/api/containment/policy", &v, r#"{"mode":"enforce"}"#)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+
+        let (s, p) = json_of(&st, write("/api/containment/policy", &a, r#"{"mode":"enforce","auto_quarantine_score":85,"default_ttl_secs":1800}"#)).await;
+        assert_eq!(s, StatusCode::OK, "{}", p);
+        assert_eq!(p["mode"], "enforce");
+        assert_eq!(p["auto_quarantine_score"], 85);
+
+        let (s, blk) = json_of(&st, write("/api/containment/block", &a, r#"{"mac":"12:34:56:78:9A:BC","reason":"Evil Twin test","score":94}"#)).await;
+        assert_eq!(s, StatusCode::OK, "{}", blk);
+        assert_eq!(blk["mac"], "12:34:56:78:9A:BC");
+
+        let (s, state_after) = json_of(&st, authed("GET", "/api/containment", &v).body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(state_after["active_count"], 1);
+
+        let (s, rel) = json_of(&st, write("/api/containment/release", &a, r#"{"mac":"12:34:56:78:9A:BC"}"#)).await;
+        assert_eq!(s, StatusCode::OK, "{}", rel);
+        assert_eq!(rel["status"], "released");
     }
 
     #[tokio::test]

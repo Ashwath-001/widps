@@ -237,6 +237,7 @@ pub struct ApiCtx {
     pub config_flags: SharedConfigFlags,
     pub database: SharedDatabase,
     pub webhook_config: crate::api::webhook::SharedWebhookConfig,
+    pub containment: crate::detect::containment::SharedContainment,
 }
 
 pub struct ApiResponse {
@@ -264,7 +265,7 @@ impl ApiResponse {
 pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str) -> ApiResponse {
     let ApiCtx {
         runtime, ap_store, current_channel, client_tracker, packets_per_second, traffic_history,
-        ml_prediction, threat_scorer, sse_broadcaster, config_flags, database, webhook_config,
+        ml_prediction, threat_scorer, sse_broadcaster, config_flags, database, webhook_config, containment,
     } = ctx;
     let url_path = raw_url.split('?').next().unwrap_or(raw_url).trim_end_matches('/');
     let (status, body) = match url_path {
@@ -925,6 +926,62 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
             } else {
                 let pub_view = webhook_config.lock().unwrap().to_public();
                 (200, serde_json::to_string(&pub_view).unwrap_or_else(|_| "{}".into()))
+            }
+        }
+        "/api/containment" => {
+            let policy = containment.public_policy();
+            let quarantines = containment.list_quarantines();
+            let active_count = quarantines.iter().filter(|q| q.active).count();
+            (200, serde_json::json!({
+                "policy": policy,
+                "quarantines": quarantines,
+                "active_count": active_count,
+            }).to_string())
+        }
+        "/api/containment/policy" => {
+            if method != "POST" {
+                (405, "{\"error\":\"POST required\"}".to_string())
+            } else {
+                let Ok(patch) = serde_json::from_str::<crate::detect::containment::ContainmentPolicyPatch>(body) else {
+                    return ApiResponse::json(400, "{\"error\":\"invalid JSON payload\"}".to_string());
+                };
+                match containment.update_policy(patch, actor) {
+                    Ok(pub_policy) => (200, serde_json::to_string(&pub_policy).unwrap_or_else(|_| "{}".into())),
+                    Err(e) => (400, serde_json::json!({"error": e}).to_string()),
+                }
+            }
+        }
+        "/api/containment/block" => {
+            if method != "POST" {
+                (405, "{\"error\":\"POST required\"}".to_string())
+            } else {
+                let Ok(payload) = serde_json::from_str::<serde_json::Value>(body) else {
+                    return ApiResponse::json(400, "{\"error\":\"invalid JSON payload\"}".to_string());
+                };
+                let mac = payload["mac"].as_str().unwrap_or("");
+                let reason = payload["reason"].as_str().unwrap_or("Manual containment action");
+                let source = payload["source"].as_str().unwrap_or("manual");
+                let score = payload["score"].as_u64().unwrap_or(95).min(100) as u32;
+                let ttl_secs = payload["ttl_secs"].as_u64();
+                match containment.contain_mac(mac, reason, source, score, ttl_secs, actor) {
+                    Ok(out) => (200, serde_json::to_string(&out).unwrap_or_else(|_| "{}".into())),
+                    Err(e) => (400, serde_json::json!({"error": e}).to_string()),
+                }
+            }
+        }
+        "/api/containment/release" => {
+            if method != "POST" {
+                (405, "{\"error\":\"POST required\"}".to_string())
+            } else {
+                let Ok(payload) = serde_json::from_str::<serde_json::Value>(body) else {
+                    return ApiResponse::json(400, "{\"error\":\"invalid JSON payload\"}".to_string());
+                };
+                let mac = payload["mac"].as_str().unwrap_or("");
+                match containment.release_mac(mac, actor) {
+                    Ok(true) => (200, serde_json::json!({"status": "released", "mac": crate::detect::containment::normalize_mac(mac).unwrap_or_else(|| mac.to_uppercase())}).to_string()),
+                    Ok(false) => (404, "{\"error\":\"MAC is not currently quarantined\"}".to_string()),
+                    Err(e) => (400, serde_json::json!({"error": e}).to_string()),
+                }
             }
         }
         "/api/webhook/test" => {

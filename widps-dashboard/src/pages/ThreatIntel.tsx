@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { Shield, Eye, Ban, RotateCcw, Download, Search } from 'lucide-react';
+import { useState, useEffect, useCallback } from 'react';
+import { Shield, Eye, Ban, RotateCcw, Download, Search, Lock, Unlock } from 'lucide-react';
 import Card from '../components/common/Card';
 import Select from '../components/common/Select';
 import { useToastContext } from '../hooks/useToastContext';
@@ -52,6 +52,37 @@ interface IntelData {
   devices: DeviceIntel[];
 }
 
+interface QuarantineRecord {
+  mac: string;
+  reason: string;
+  source: string;
+  score: number;
+  ttl_secs: number;
+  remaining_secs: number;
+  actor: string;
+  mode: string;
+  released: boolean;
+  released_by: string | null;
+  active: boolean;
+}
+
+interface ContainmentState {
+  policy: {
+    mode: string;
+    auto_quarantine_score: number;
+    default_ttl_secs: number;
+  };
+  quarantines: QuarantineRecord[];
+  active_count: number;
+}
+
+function formatTtl(sec: number): string {
+  if (sec < 0) return 'Permanent';
+  if (sec < 60) return `${sec}s left`;
+  if (sec < 3600) return `${Math.ceil(sec / 60)}m left`;
+  return `${Math.ceil(sec / 3600)}h left`;
+}
+
 async function fetchIntel(): Promise<IntelData | null> {
   try {
     const res = await fetch('/api/intel');
@@ -80,6 +111,11 @@ function repBar(score: number): { width: string; color: string } {
 
 export default function ThreatIntel() {
   const [data, setData] = useState<IntelData | null>(null);
+  const [containment, setContainment] = useState<ContainmentState | null>(null);
+  const [containMac, setContainMac] = useState('');
+  const [containReason, setContainReason] = useState('');
+  const [containTtl, setContainTtl] = useState<number>(3600);
+  const [containBusy, setContainBusy] = useState(false);
   const [levelFilter, setLevelFilter] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -87,16 +123,76 @@ export default function ThreatIntel() {
   const { session } = useSession() ?? {};
   const isAdmin = session?.role === 'admin';
 
+  const refreshAll = useCallback(async () => {
+    const [d, cRes] = await Promise.all([
+      fetchIntel(),
+      fetch('/api/containment').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    ]);
+    if (d) setData(d);
+    if (cRes) setContainment(cRes as ContainmentState);
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     const poll = async () => {
-      const d = await fetchIntel();
-      if (!cancelled && d) setData(d);
+      if (!cancelled) await refreshAll();
       if (!cancelled) setTimeout(poll, 5000);
     };
     poll();
     return () => { cancelled = true; };
-  }, []);
+  }, [refreshAll]);
+
+  const quarantineDevice = async (mac: string, reason: string, ttlSecs?: number) => {
+    setContainBusy(true);
+    try {
+      const r = await fetch('/api/containment/block', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mac,
+          reason: reason.trim() || 'Manual Threat Intel quarantine',
+          source: 'threat_intel',
+          score: 95,
+          ...(ttlSecs !== undefined ? { ttl_secs: ttlSecs } : {}),
+        }),
+      });
+      const resBody = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        toast.show(resBody?.error?.message || resBody?.error || 'Quarantine failed', 'error');
+        return false;
+      }
+      toast.show(`Quarantined ${resBody.mac} (${resBody.mode})`, 'warning');
+      await refreshAll();
+      return true;
+    } catch {
+      toast.show('Containment request failed', 'error');
+      return false;
+    } finally {
+      setContainBusy(false);
+    }
+  };
+
+  const releaseQuarantine = async (mac: string) => {
+    setContainBusy(true);
+    try {
+      const r = await fetch('/api/containment/release', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mac }),
+      });
+      const resBody = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        toast.show(resBody?.error?.message || resBody?.error || 'Release failed', 'error');
+        return;
+      }
+      toast.show(`Released ${mac} from quarantine`, 'success');
+      await refreshAll();
+    } catch {
+      toast.show('Release request failed', 'error');
+    } finally {
+      setContainBusy(false);
+    }
+  };
 
   const adminAction = (mac: string, action: string) => {
     const reason = prompt(`Reason for ${action}ing ${mac}:`);
@@ -147,9 +243,23 @@ export default function ThreatIntel() {
             Device reputation scoring, IoC matching, and policy enforcement.
           </p>
         </div>
-        <button onClick={exportFeed} className="h-[30px] px-3 rounded-lg text-xs font-medium border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] flex items-center gap-1.5 shrink-0 transition-colors">
-          <Download size={12} /> STIX Export
-        </button>
+        <div className="flex items-center gap-2 flex-wrap">
+          {containment && (
+            <span
+              className={`h-[30px] px-2.5 rounded-lg text-[11px] data-mono font-medium border inline-flex items-center gap-1.5 ${
+                containment.policy.mode === 'enforce'
+                  ? 'border-red-500/35 bg-red-500/12 text-red-300'
+                  : 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+              }`}
+            >
+              <Lock size={11} />
+              {containment.policy.mode === 'enforce' ? 'ENFORCE' : 'DRY-RUN'} ({containment.active_count} active)
+            </span>
+          )}
+          <button onClick={exportFeed} className="h-[30px] px-3 rounded-lg text-xs font-medium border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer">
+            <Download size={12} /> STIX Export
+          </button>
+        </div>
       </div>
 
       {/* Stats */}
@@ -185,6 +295,119 @@ export default function ThreatIntel() {
           </Card>
         </div>
       )}
+
+      {/* Containment & Active Quarantines */}
+      <Card className="p-4 space-y-3" delay={0.09}>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold flex items-center gap-2">
+              <Lock size={14} className="text-[var(--color-accent-cyan)]" />
+              Automated Prevention &amp; Quarantine Table
+            </h2>
+            <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
+              Out-of-band containment queue. Whitelisted infrastructure APs are strictly protected from accidental lockout.
+            </p>
+          </div>
+          {containment && (
+            <span className="text-[11px] data-mono text-[var(--color-text-secondary)]">
+              Auto-score:{' '}
+              {containment.policy.auto_quarantine_score > 0
+                ? `≥ ${containment.policy.auto_quarantine_score}`
+                : 'Manual only'}
+            </span>
+          )}
+        </div>
+
+        {isAdmin && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (await quarantineDevice(containMac, containReason, containTtl)) {
+                setContainMac('');
+                setContainReason('');
+              }
+            }}
+            className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1"
+          >
+            <input
+              type="text"
+              required
+              placeholder="MAC (AA:BB:CC:DD:EE:FF)"
+              value={containMac}
+              onChange={(e) => setContainMac(e.target.value)}
+              className="sm:col-span-3 h-9 px-3 rounded-lg text-xs data-mono bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)]"
+            />
+            <input
+              type="text"
+              placeholder="Containment reason (e.g. Evil Twin spoof)"
+              value={containReason}
+              onChange={(e) => setContainReason(e.target.value)}
+              className="sm:col-span-4 h-9 px-3 rounded-lg text-xs bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)]"
+            />
+            <select
+              aria-label="Quarantine TTL"
+              value={containTtl}
+              onChange={(e) => setContainTtl(Number(e.target.value))}
+              className="sm:col-span-3 h-9 px-2.5 rounded-lg text-xs bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)]"
+            >
+              <option value={900}>15 minutes</option>
+              <option value={3600}>1 hour</option>
+              <option value={86400}>24 hours</option>
+              <option value={0}>Permanent</option>
+            </select>
+            <button
+              type="submit"
+              disabled={containBusy}
+              className="sm:col-span-2 h-9 px-3 rounded-lg text-xs font-medium bg-red-600/85 hover:bg-red-600 text-white disabled:opacity-50 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Lock size={12} /> Quarantine
+            </button>
+          </form>
+        )}
+
+        {containment && containment.quarantines.length > 0 ? (
+          <div className="divide-y divide-[var(--color-border-soft)] rounded-lg border border-[var(--color-border-soft)] bg-[var(--color-bg)] max-h-56 overflow-y-auto">
+            {containment.quarantines.map((q) => (
+              <div key={q.mac} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="data-mono font-semibold text-[var(--color-text)]">{q.mac}</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
+                        q.active
+                          ? 'bg-red-500/20 text-red-300 border border-red-500/30'
+                          : 'bg-slate-500/15 text-slate-400 border border-slate-500/25'
+                      }`}
+                    >
+                      {q.active ? formatTtl(q.remaining_secs) : `Released (${q.released_by || 'manual'})`}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded text-[9px] data-mono bg-white/5 text-[var(--color-text-muted)]">
+                      {q.mode}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[var(--color-text-secondary)] truncate mt-0.5">
+                    {q.reason} · source: {q.source} (score {q.score})
+                  </p>
+                </div>
+                {isAdmin && q.active && (
+                  <button
+                    type="button"
+                    disabled={containBusy}
+                    onClick={() => releaseQuarantine(q.mac)}
+                    className="h-7 px-2.5 rounded text-[11px] font-medium border border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/10 inline-flex items-center gap-1 shrink-0 cursor-pointer self-start sm:self-auto"
+                  >
+                    <Unlock size={11} /> Release
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-[var(--color-text-muted)]">
+            No devices currently quarantined. Trigger manually above or set an auto-quarantine threshold in Settings.
+          </p>
+        )}
+      </Card>
 
       {/* Filters */}
       <Card className="p-3" delay={0.10}>
@@ -335,6 +558,12 @@ export default function ThreatIntel() {
                           className="h-[26px] px-2.5 rounded text-[10px] font-medium border border-red-500/30 text-red-400 hover:bg-red-500/10 flex items-center gap-1 transition-colors"
                         >
                           <Ban size={10} /> Blacklist
+                        </button>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); quarantineDevice(d.mac, `Quarantined from Threat Intel (${d.reputation_level})`); }}
+                          className="h-[26px] px-2.5 rounded text-[10px] font-medium border border-amber-500/35 text-amber-300 hover:bg-amber-500/10 flex items-center gap-1 transition-colors cursor-pointer"
+                        >
+                          <Lock size={10} /> Quarantine
                         </button>
                         <button
                           onClick={(e) => { e.stopPropagation(); adminAction(d.mac, 'reset'); }}

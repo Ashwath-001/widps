@@ -193,7 +193,9 @@ impl WebhookDispatcher {
                     if !severity_meets_min(&ev.severity, &snapshot.min_severity) {
                         continue;
                     }
-                    let _ = deliver_once(&snapshot, &ev);
+                    if let Err(e) = deliver_once(&snapshot, &ev) {
+                        crate::log_warn!("webhook", "Webhook delivery failed", "url" => snapshot.url, "error" => e);
+                    }
                 }
             });
         Self { tx, config: cfg }
@@ -202,6 +204,7 @@ impl WebhookDispatcher {
     pub fn enqueue(&self, ev: WebhookEvent) {
         if let Err(TrySendError::Full(_)) = self.tx.try_send(ev) {
             eprintln!("[webhook] queue full, dropping event");
+            crate::log_warn!("webhook", "Webhook dispatch queue full, dropping event");
         }
     }
 }

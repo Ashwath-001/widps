@@ -207,6 +207,20 @@ export default function SettingsPage() {
   const [resetBusy, setResetBusy] = useState(false);
 
   const [ifaces, setIfaces] = useState<WirelessIface[]>([]);
+  const [containPolicy, setContainPolicy] = useState<{
+    mode: 'dry_run' | 'enforce';
+    auto_quarantine_score: number;
+    default_ttl_secs: number;
+    webhook_url: string;
+    has_secret: boolean;
+  }>({
+    mode: 'dry_run',
+    auto_quarantine_score: 90,
+    default_ttl_secs: 3600,
+    webhook_url: '',
+    has_secret: false,
+  });
+  const [containBusy, setContainBusy] = useState(false);
   const [webhookCfg, setWebhookCfg] = useState<WebhookCfg>({
     enabled: false,
     url: '',
@@ -239,11 +253,12 @@ export default function SettingsPage() {
         fetch('/api/data/summary'),
         fetch('/api/siem/status'),
         fetch('/api/interfaces'),
+        fetch('/api/containment'),
       ];
       if (isAdmin) {
         reqs.push(fetch('/api/webhook'), fetch('/api/users'));
       }
-      const [cfgRes, wlRes, infraRes, sumRes, siemRes, ifRes, whRes, usrRes] = await Promise.all(reqs);
+      const [cfgRes, wlRes, infraRes, sumRes, siemRes, ifRes, containRes, whRes, usrRes] = await Promise.all(reqs);
       if (cfgRes.ok) {
         setCfg(await cfgRes.json());
         setCfgError(false);
@@ -257,6 +272,10 @@ export default function SettingsPage() {
       if (ifRes.ok) {
         const d = await ifRes.json();
         if (Array.isArray(d.interfaces)) setIfaces(d.interfaces);
+      }
+      if (containRes && containRes.ok) {
+        const cJson = await containRes.json();
+        if (cJson?.policy) setContainPolicy(cJson.policy);
       }
       if (whRes && whRes.ok) setWebhookCfg(await whRes.json());
       if (usrRes && usrRes.ok) setUsers(await usrRes.json());
@@ -684,6 +703,129 @@ export default function SettingsPage() {
                 <option value={30}>30 days</option>
                 <option value={7}>7 days</option>
               </select>
+            </div>
+          </Card>
+
+          {/* Automated Prevention & Containment Policy */}
+          <Card className="p-5 sm:p-6 space-y-4" delay={0.06}>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[var(--color-accent-cyan)] flex items-center gap-2">
+                  <Shield size={15} /> Automated Prevention &amp; Containment
+                </h3>
+                <p className="text-xs text-[var(--color-text-secondary)] mt-1">
+                  Auto-quarantine hostile BSSIDs once threat score crosses threshold, with strict whitelist safety guards.
+                </p>
+              </div>
+              <span
+                className={`text-[11px] data-mono px-2.5 py-1 rounded-full border self-start sm:self-auto ${
+                  containPolicy.mode === 'enforce'
+                    ? 'bg-red-500/12 text-red-300 border-red-500/35'
+                    : 'bg-sky-500/12 text-sky-300 border-sky-500/30'
+                }`}
+              >
+                {containPolicy.mode === 'enforce' ? 'Enforce Mode' : 'Dry-Run Audit'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div>
+                <label className="block text-[11px] text-[var(--color-text-muted)] mb-1">Response Mode</label>
+                <select
+                  aria-label="Containment response mode"
+                  value={containPolicy.mode}
+                  disabled={!isAdmin || containBusy}
+                  onChange={(e) => setContainPolicy((p) => ({ ...p, mode: e.target.value as 'dry_run' | 'enforce' }))}
+                  className="w-full h-9 px-2.5 rounded-lg bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)] disabled:opacity-50"
+                >
+                  <option value="dry_run">Dry-Run (Audit &amp; Alert Only)</option>
+                  <option value="enforce">Enforce (Dispatch Controller Hook)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-[var(--color-text-muted)] mb-1">Auto-Quarantine Threshold</label>
+                <select
+                  aria-label="Auto quarantine score"
+                  value={containPolicy.auto_quarantine_score}
+                  disabled={!isAdmin || containBusy}
+                  onChange={(e) => setContainPolicy((p) => ({ ...p, auto_quarantine_score: Number(e.target.value) }))}
+                  className="w-full h-9 px-2.5 rounded-lg bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)] disabled:opacity-50"
+                >
+                  <option value={0}>Manual Only (Off)</option>
+                  <option value={80}>Score ≥ 80</option>
+                  <option value={85}>Score ≥ 85</option>
+                  <option value={90}>Score ≥ 90 (Recommended)</option>
+                  <option value={95}>Score ≥ 95 (Strict)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-[var(--color-text-muted)] mb-1">Default Quarantine TTL</label>
+                <select
+                  aria-label="Default quarantine TTL"
+                  value={containPolicy.default_ttl_secs}
+                  disabled={!isAdmin || containBusy}
+                  onChange={(e) => setContainPolicy((p) => ({ ...p, default_ttl_secs: Number(e.target.value) }))}
+                  className="w-full h-9 px-2.5 rounded-lg bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)] disabled:opacity-50"
+                >
+                  <option value={900}>15 minutes</option>
+                  <option value={3600}>1 hour</option>
+                  <option value={86400}>24 hours</option>
+                  <option value={0}>Permanent (until released)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-end">
+              <div className="flex-1">
+                <label className="block text-[11px] text-[var(--color-text-muted)] mb-1">
+                  Optional Controller / NAC Webhook URL (used only in Enforce mode)
+                </label>
+                <input
+                  type="url"
+                  placeholder="https://nac.campus.internal/api/widps-contain"
+                  value={containPolicy.webhook_url}
+                  disabled={!isAdmin || containBusy}
+                  onChange={(e) => setContainPolicy((p) => ({ ...p, webhook_url: e.target.value }))}
+                  className="w-full h-9 px-3 rounded-lg text-xs data-mono bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)] disabled:opacity-50"
+                />
+              </div>
+              {isAdmin && (
+                <button
+                  type="button"
+                  disabled={containBusy}
+                  onClick={async () => {
+                    setContainBusy(true);
+                    try {
+                      const r = await fetch('/api/containment/policy', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          mode: containPolicy.mode,
+                          auto_quarantine_score: containPolicy.auto_quarantine_score,
+                          default_ttl_secs: containPolicy.default_ttl_secs,
+                          webhook_url: containPolicy.webhook_url,
+                        }),
+                      });
+                      const b = await r.json().catch(() => ({}));
+                      if (!r.ok) {
+                        toast.show(b?.error?.message || b?.error || 'Failed to save containment policy', 'error');
+                      } else {
+                        setContainPolicy(b);
+                        toast.show(`Containment policy saved (${b.mode})`, 'success');
+                      }
+                    } catch {
+                      toast.show('Sensor unreachable', 'error');
+                    } finally {
+                      setContainBusy(false);
+                    }
+                  }}
+                  className="h-9 px-4 rounded-lg text-xs font-medium bg-[var(--color-accent-blue)] text-white hover:opacity-90 disabled:opacity-50 shrink-0 cursor-pointer"
+                >
+                  Save Policy
+                </button>
+              )}
             </div>
           </Card>
 

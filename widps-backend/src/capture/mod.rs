@@ -34,17 +34,20 @@ pub fn open_monitor(iface: &str) -> Option<Capture<Active>> {
                 if cap.filter(CAPTURE_BPF_FILTER, true).is_err() {
                     if let Err(e) = cap.filter(MANAGEMENT_ONLY_FILTER, true) {
                         eprintln!("[capture] Could not apply BPF filter '{}': {} (continuing unfiltered)", MANAGEMENT_ONLY_FILTER, e);
+                        crate::log_warn!("capture", "Could not apply BPF filter", "filter" => MANAGEMENT_ONLY_FILTER, "error" => e.to_string());
                     }
                 }
                 Some(cap)
             }
             Err(e) => {
                 eprintln!("[capture] Failed to open capture on '{}': {}", iface, e);
+                crate::log_error!("capture", "Failed to open monitor capture", "interface" => iface, "error" => e.to_string());
                 None
             }
         },
         Err(e) => {
             eprintln!("[capture] Interface '{}' not found: {}", iface, e);
+            crate::log_warn!("capture", "Monitor interface not found", "interface" => iface, "error" => e.to_string());
             None
         }
     }
@@ -80,6 +83,7 @@ pub fn run(iface: &str, mut cap: Capture<Active>, tx: SyncSender<CapturedFrame>,
             Err(pcap::Error::TimeoutExpired) => continue,
             Err(e) => {
                 eprintln!("[capture] capture on {} failed: {}; reopening every {:?}", iface, e, REOPEN_INTERVAL);
+                crate::log_error!("capture", "Monitor interface capture error, reopening", "interface" => iface, "error" => e.to_string());
                 runtime.set_capture_mode(CaptureMode::Error);
                 drop(cap);
                 cap = loop {
@@ -89,6 +93,7 @@ pub fn run(iface: &str, mut cap: Capture<Active>, tx: SyncSender<CapturedFrame>,
                     }
                 };
                 eprintln!("[capture] {} reopened", iface);
+                crate::log_info!("capture", "Monitor interface reopened", "interface" => iface);
                 runtime.set_capture_mode(CaptureMode::Live);
             }
         }

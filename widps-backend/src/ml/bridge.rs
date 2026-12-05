@@ -155,6 +155,7 @@ fn supervise<F: Fn() -> Command>(make_command: F, rx: Receiver<String>, pred: Sh
             Ok(c) => c,
             Err(e) => {
                 eprintln!("[ml_bridge] cannot start ML process: {} (retrying in {:?})", e, backoff);
+                crate::log_error!("ml_bridge", "Failed to start ML inference process", "error" => e.to_string(), "backoff_secs" => backoff.as_secs());
                 runtime.set_ml_running(false);
                 if !drain_for(&rx, backoff) {
                     return;
@@ -187,6 +188,7 @@ fn supervise<F: Fn() -> Command>(make_command: F, rx: Receiver<String>, pred: Sh
             thread::spawn(move || {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                     eprintln!("[ml] {}", line);
+                    crate::log_warn!("ml_bridge", &line);
                 }
             });
         }
@@ -203,6 +205,7 @@ fn supervise<F: Fn() -> Command>(make_command: F, rx: Receiver<String>, pred: Sh
                     let (i, o) = (last_in.load(Ordering::Relaxed), last_out.load(Ordering::Relaxed));
                     if started.elapsed() > STARTUP_GRACE && i > o && i - o > STALL_LIMIT.as_millis() as u64 {
                         eprintln!("[ml_bridge] ML process stalled for {:?}; killing it", STALL_LIMIT);
+                        crate::log_warn!("ml_bridge", "ML process stalled; restarting", "stall_secs" => STALL_LIMIT.as_secs());
                         let _ = child.lock().unwrap_or_else(|e| e.into_inner()).kill();
                         return;
                     }
@@ -224,6 +227,7 @@ fn supervise<F: Fn() -> Command>(make_command: F, rx: Receiver<String>, pred: Sh
             }
             if let Ok(Some(status)) = child.lock().unwrap_or_else(|e| e.into_inner()).try_wait() {
                 eprintln!("[ml_bridge] ML process exited ({})", status);
+                crate::log_warn!("ml_bridge", "ML process exited unexpectedly", "status" => status.to_string());
                 break Exit::Restart("exited");
             }
         };

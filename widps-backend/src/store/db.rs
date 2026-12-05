@@ -117,6 +117,20 @@ impl Database {
                 value_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS quarantines (
+                mac TEXT PRIMARY KEY,
+                reason TEXT NOT NULL,
+                source TEXT NOT NULL,
+                score INTEGER NOT NULL DEFAULT 0,
+                ttl_secs INTEGER NOT NULL,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                actor TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                released INTEGER NOT NULL DEFAULT 0,
+                released_by TEXT,
+                released_at INTEGER
+            );
         ").expect("Failed to create audit and settings tables");
         // Migration: add shap_explanations table if not already created above (handled by CREATE TABLE IF NOT...
 
@@ -558,6 +572,7 @@ impl Database {
             };
             self.conn.query_row(&sql, [], |r| r.get(0)).unwrap_or(0)
         };
+        let now_epoch = chrono::Utc::now().timestamp();
         serde_json::json!({
             "active_alerts": count("alerts", "archived = 0"),
             "total_alerts": count("alerts", ""),
@@ -566,6 +581,7 @@ impl Database {
             "shap_explanations": count("shap_explanations", ""),
             "confirmed_samples": count("confirmed_samples", ""),
             "audit_log": count("audit_log", ""),
+            "active_quarantines": self.active_quarantine_count(now_epoch),
         })
     }
 
@@ -600,6 +616,161 @@ impl Database {
         .map_err(|e| e.to_string())
     }
 
+    pub fn upsert_quarantine(
+        &self,
+        mac: &str,
+        reason: &str,
+        source: &str,
+        score: u32,
+        ttl_secs: u64,
+        actor: &str,
+        mode: &str,
+        now_epoch: i64,
+    ) -> Result<(), String> {
+        let expires_at = if ttl_secs == 0 {
+            0
+        } else {
+            now_epoch.saturating_add(ttl_secs as i64)
+        };
+        self.immediate(|c| {
+            c.execute(
+                "INSERT INTO quarantines (mac, reason, source, score, ttl_secs, created_at, expires_at, actor, mode, released, released_by, released_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, NULL, NULL)
+                 ON CONFLICT(mac) DO UPDATE SET
+                    reason = excluded.reason,
+                    source = excluded.source,
+                    score = excluded.score,
+                    ttl_secs = excluded.ttl_secs,
+                    created_at = excluded.created_at,
+                    expires_at = excluded.expires_at,
+                    actor = excluded.actor,
+                    mode = excluded.mode,
+                    released = 0,
+                    released_by = NULL,
+                    released_at = NULL",
+                params![mac, reason, source, score as i64, ttl_secs as i64, now_epoch, expires_at, actor, mode],
+            )?;
+            append_audit(
+                c,
+                actor,
+                "quarantine_block",
+                mac,
+                &format!("mode={}, source={}, score={}, ttl_secs={}, reason={}", mode, source, score, ttl_secs, reason),
+            )?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn release_quarantine(&self, mac: &str, actor: &str, now_epoch: i64) -> Result<bool, String> {
+        self.immediate(|c| {
+            let changed = c.execute(
+                "UPDATE quarantines SET released = 1, released_by = ?1, released_at = ?2 WHERE mac = ?3 AND released = 0",
+                params![actor, now_epoch, mac],
+            )?;
+            if changed > 0 {
+                append_audit(c, actor, "quarantine_release", mac, "quarantine lifted")?;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn expire_quarantines(&self, now_epoch: i64) -> u32 {
+        self.conn
+            .execute(
+                "UPDATE quarantines SET released = 1, released_by = 'ttl_expired', released_at = ?1
+                 WHERE released = 0 AND expires_at > 0 AND expires_at <= ?1",
+                params![now_epoch],
+            )
+            .unwrap_or(0) as u32
+    }
+
+    pub fn list_quarantines(&self, now_epoch: i64) -> Vec<QuarantineRow> {
+        let mut stmt = match self.conn.prepare(
+            "SELECT mac, reason, source, score, ttl_secs, created_at, expires_at, actor, mode, released, released_by, released_at
+             FROM quarantines
+             ORDER BY released ASC, created_at DESC
+             LIMIT 200",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = match stmt.query_map([], |r| {
+            let released: i64 = r.get(9)?;
+            let expires_at: i64 = r.get(6)?;
+            let is_released = released != 0;
+            let active = !is_released && (expires_at == 0 || expires_at > now_epoch);
+            let remaining_secs = if !active {
+                0
+            } else if expires_at == 0 {
+                -1
+            } else {
+                (expires_at - now_epoch).max(0)
+            };
+            Ok(QuarantineRow {
+                mac: r.get(0)?,
+                reason: r.get(1)?,
+                source: r.get(2)?,
+                score: r.get::<_, i64>(3)?.max(0) as u32,
+                ttl_secs: r.get::<_, i64>(4)?.max(0) as u64,
+                created_at: r.get(5)?,
+                expires_at,
+                remaining_secs,
+                actor: r.get(7)?,
+                mode: r.get(8)?,
+                released: is_released,
+                released_by: r.get(10)?,
+                released_at: r.get(11)?,
+                active,
+            })
+        }) {
+            Ok(r) => r,
+            Err(_) => return Vec::new(),
+        };
+        rows.filter_map(|r| r.ok()).collect()
+    }
+
+    pub fn active_quarantine_count(&self, now_epoch: i64) -> u32 {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM quarantines WHERE released = 0 AND (expires_at = 0 OR expires_at > ?1)",
+                params![now_epoch],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+    }
+
+    pub fn is_quarantined(&self, mac: &str, now_epoch: i64) -> bool {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM quarantines WHERE mac = ?1 AND released = 0 AND (expires_at = 0 OR expires_at > ?2)",
+                params![mac, now_epoch],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            > 0
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct QuarantineRow {
+    pub mac: String,
+    pub reason: String,
+    pub source: String,
+    pub score: u32,
+    pub ttl_secs: u64,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub remaining_secs: i64,
+    pub actor: String,
+    pub mode: String,
+    pub released: bool,
+    pub released_by: Option<String>,
+    pub released_at: Option<i64>,
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

@@ -204,9 +204,27 @@ mod tests {
 
     #[test]
     fn repo_whitelist_parses_cleanly() {
-        let wl = Whitelist::load("config/whitelist.toml");
-        assert!(wl.is_trusted("CollegeWiFi", "AA:BB:CC:DD:EE:FF"));
-        assert!(wl.is_trusted("Nothing Phone (2a)_1493", "BA:1A:4C:0F:59:74"));
+        let raw_cfg = fs::read_to_string("config/whitelist.toml").expect("config/whitelist.toml must exist");
+        let _: WhitelistFile = toml::from_str(&raw_cfg).expect("config/whitelist.toml must parse cleanly");
+        let _ = Whitelist::load("config/whitelist.toml");
+
+        let sample = r#"
+[[known_aps]]
+ssid = "CollegeWiFi"
+bssid = "AA:BB:CC:DD:EE:FF"
+"#;
+        let parsed: WhitelistFile = toml::from_str(sample).unwrap();
+        let mut trusted = HashMap::new();
+        for ap in parsed.known_aps {
+            trusted.entry(ap.ssid).or_insert_with(HashSet::new).insert(ap.bssid.to_uppercase());
+        }
+        let wl = Whitelist {
+            trusted,
+            infra_rules: HashMap::new(),
+            file_path: String::new(),
+        };
+        assert!(wl.is_trusted("CollegeWiFi", "aa:bb:cc:dd:ee:ff"));
+        assert!(wl.has_bssid("AA:BB:CC:DD:EE:FF"));
     }
 
     #[test]

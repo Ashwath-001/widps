@@ -9,7 +9,7 @@ mod ml;
 use api::{auth, legacy, siem_forwarder, sse, web};
 use app::{admin_cli, config, dotenv};
 use capture::{channel_hopper, frame, packet_stats, radiotap};
-use detect::{behavioral_profiler, client_tracker, detectors, fingerprint, honeypot, oui, passive_block, threat_intel, threat_scorer, whitelist};
+use detect::{behavioral_profiler, client_tracker, containment, detectors, fingerprint, honeypot, oui, passive_block, threat_intel, threat_scorer, whitelist};
 use ml::bridge as ml_bridge;
 use store::{alert, audit, db, logger, snapshot};
 use legacy::{ScannedAp, SharedApStore};
@@ -98,6 +98,33 @@ fn mark_ap_threat(ap_store: &SharedApStore, bssid: &str, status: &str) {
             ap.status = status.to_string();
             ap.category = "RogueThreat".to_string();
         }
+    }
+}
+
+fn maybe_auto_quarantine(
+    bssid: &str,
+    source: &str,
+    reason: &str,
+    threat_scorer: &legacy::SharedThreatScorer,
+    containment: &containment::SharedContainment,
+) {
+    let (threshold, _) = containment.auto_threshold_and_mode();
+    if threshold == 0 {
+        return;
+    }
+    let score = threat_scorer
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_score(bssid);
+    if score >= threshold as f32 && !containment.is_quarantined(bssid) {
+        let _ = containment.contain_mac(
+            bssid,
+            reason,
+            source,
+            score.round() as u32,
+            None,
+            "auto_policy",
+        );
     }
 }
 
@@ -238,33 +265,79 @@ fn main() {
     }
     log_info!("main", "Threat intelligence platform initialized");
 
-    // Background maintenance thread (data retention + auto-archive)
+    let contain_policy = containment::ContainmentEngine::load_policy_from_db(&database.lock().unwrap());
+    let containment: containment::SharedContainment = Arc::new(containment::ContainmentEngine::new(
+        contain_policy,
+        Arc::clone(&database),
+        Some(Arc::clone(&whitelist)),
+    ));
+
+    // Background maintenance thread (containment TTL, sensor drop watchdog, data/log retention + auto-archive)
     {
         let db_clone = Arc::clone(&database);
         let flags_clone = Arc::clone(&config_flags);
+        let contain_clone = Arc::clone(&containment);
+        let runtime_clone = Arc::clone(&runtime);
         std::thread::spawn(move || {
+            let mut tick: u64 = 0;
+            let mut prev_dropped: u64 = 0;
             loop {
-                std::thread::sleep(Duration::from_secs(300)); // Run every 5 minutes
+                std::thread::sleep(Duration::from_secs(60));
+                tick = tick.wrapping_add(1);
+
+                let expired = contain_clone.expire_stale();
+                if expired > 0 {
+                    log_info!("containment", "Expired temporary quarantines", "count" => expired);
+                }
+
+                // Sensor self-protection watchdog: monitor capture queue drops
+                let stats = runtime_clone.pipeline_stats();
+                let drop_delta = stats.dropped.saturating_sub(prev_dropped);
+                prev_dropped = stats.dropped;
+                if drop_delta >= 25 {
+                    log_warn!(
+                        "sensor_watchdog",
+                        "Frame capture queue experienced sustained packet drops",
+                        "dropped_last_60s" => drop_delta,
+                        "total_dropped" => stats.dropped
+                    );
+                    alert::fire_from(
+                        "sensor_watchdog",
+                        None,
+                        alert::Severity::Medium,
+                        "Sensor Watchdog: Frame Queue Drops",
+                        &format!("Dropped {} frames in the last 60s (total dropped: {}). Check CPU load or RF saturation.", drop_delta, stats.dropped),
+                    );
+                }
+
+                if tick % 5 != 0 {
+                    continue;
+                }
 
                 let retention = flags_clone.retention_days.load(std::sync::atomic::Ordering::Acquire);
                 let archive_hours = flags_clone.auto_archive_hours.load(std::sync::atomic::Ordering::Acquire);
 
                 if let Ok(db) = db_clone.lock() {
-                    // Data retention pruning
                     if retention > 0 {
                         let pruned_alerts = db.prune_alerts_older_than(retention);
                         let pruned_preds = db.prune_predictions_older_than(retention);
-                        if pruned_alerts > 0 || pruned_preds > 0 {
-                            println!("[maintenance] Pruned {} alerts + {} predictions (>{} days old)",
-                                pruned_alerts, pruned_preds, retention);
+                        let pruned_logs = logger::prune_logs_older_than(retention);
+                        if pruned_alerts > 0 || pruned_preds > 0 || pruned_logs > 0 {
+                            log_info!(
+                                "maintenance",
+                                "Retention pruning complete",
+                                "alerts" => pruned_alerts,
+                                "predictions" => pruned_preds,
+                                "log_files" => pruned_logs,
+                                "retention_days" => retention
+                            );
                         }
                     }
 
-                    // Auto-archive old alerts
                     if archive_hours > 0 {
                         let archived = db.auto_archive_older_than(archive_hours);
                         if archived > 0 {
-                            println!("[maintenance] Auto-archived {} alerts (>{}h old)", archived, archive_hours);
+                            log_info!("maintenance", "Auto-archived aged alerts", "archived" => archived, "hours" => archive_hours);
                         }
                     }
                 }
@@ -288,6 +361,7 @@ fn main() {
             config_flags: Arc::clone(&config_flags),
             database: Arc::clone(&database),
             webhook_config: Arc::clone(&webhook_config),
+            containment: Arc::clone(&containment),
         },
         auth::AuthConfig::from_env(),
     );
@@ -338,6 +412,7 @@ fn main() {
 
         let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<capture::CapturedFrame>(capture::FRAME_QUEUE_CAPACITY);
         let (cap_channel, cap_runtime, proc_runtime) = (Arc::clone(&current_channel), Arc::clone(&runtime), Arc::clone(&runtime));
+        let proc_containment = Arc::clone(&containment);
         // Detection runs on its own thread so a slow detector, lock or disk write never stalls libpcap.
         let processor = std::thread::Builder::new().name("widps-processor".into()).spawn(move || {
         for captured in frame_rx {
@@ -364,6 +439,7 @@ fn main() {
                             );
                             mark_ap_threat(&ap_store, &eapol.bssid, if eapol.message_num == 3 { "Malicious" } else { "Suspicious" });
                             threat_intel.lock().unwrap().report_detection(&eapol.bssid, "eapol_detector", if eapol.message_num == 3 { "Critical" } else { "High" });
+                            maybe_auto_quarantine(&eapol.bssid, "eapol_detector", "EAPOL handshake hijack/replay threshold exceeded", &threat_scorer, &proc_containment);
                         }
                     }
                     continue;
@@ -508,12 +584,16 @@ fn main() {
                         }
                     }
 
+                    if parsed.rssi.is_some() {
+                        threat_scorer.lock().unwrap().observe_rssi(&parsed.bssid, Some(&ssid), rssi_val, cat == "AuthorizedInfra");
+                    }
                     if is_rogue {
                         threat_scorer.lock().unwrap().add_evidence(
                             &parsed.bssid, Some(&ssid), "rogue_ap", 35.0,
                             "Rogue AP / Evil Twin rule triggered on campus/existing SSID",
                         );
                         threat_intel.lock().unwrap().report_detection(&parsed.bssid, "rogue_ap", "Critical");
+                        maybe_auto_quarantine(&parsed.bssid, "rogue_ap", &format!("Rogue AP / Evil Twin rule triggered on {}", ssid), &threat_scorer, &proc_containment);
                         if let Ok(guard) = honeypot::SHARED_MONITOR.lock() {
                             if let Some(ref hm) = *guard {
                                 hm.lock().unwrap().mark_suspected_rogue_operator(&parsed.bssid, &format!("Evil Twin candidate on {}", ssid));
@@ -607,12 +687,16 @@ fn main() {
                         &oui_db,
                     );
 
+                    if parsed.rssi.is_some() {
+                        threat_scorer.lock().unwrap().observe_rssi(&parsed.bssid, Some(&ssid), rssi_val, cat == "AuthorizedInfra");
+                    }
                     if is_karma {
                         threat_scorer.lock().unwrap().add_evidence(
                             &parsed.bssid, Some(&ssid), "karma_detector", 35.0,
                             "Karma/MANA behavior: answered 5+ distinct unadvertised SSIDs",
                         );
                         threat_intel.lock().unwrap().report_detection(&parsed.bssid, "karma", "High");
+                        maybe_auto_quarantine(&parsed.bssid, "karma_detector", "Karma/MANA probe-response attack detected", &threat_scorer, &proc_containment);
                     }
                     if config_flags.client_tracking_enabled.load(Ordering::Relaxed) {
                         client_tracker.lock().unwrap().record_association(&parsed.dst, &parsed.bssid, Some(&ssid), channel, parsed.rssi);
@@ -677,6 +761,7 @@ fn main() {
                         );
                         mark_ap_threat(&ap_store, &parsed.bssid, "Malicious");
                         threat_intel.lock().unwrap().report_detection(&parsed.bssid, "deauth_flood", "Critical");
+                        maybe_auto_quarantine(&parsed.bssid, "deauth_detector", "Deauth/Disassoc flood threshold exceeded", &threat_scorer, &proc_containment);
                         if let Ok(guard) = honeypot::SHARED_MONITOR.lock() {
                             if let Some(ref hm) = *guard {
                                 hm.lock().unwrap().mark_deauth_source(&parsed.src);
@@ -751,6 +836,13 @@ fn main() {
                             pred.threat_score,
                         );
                         mark_ap_threat(&ap_store, bssid, "Suspicious");
+                        maybe_auto_quarantine(
+                            bssid,
+                            "ml_onnx",
+                            &format!("AI classified {} ({:.0}%)", pred.label, pred.confidence * 100.0),
+                            &threat_scorer,
+                            &proc_containment,
+                        );
                     }
                     {
                         let db = database.lock().unwrap();

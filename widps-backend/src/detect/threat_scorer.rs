@@ -334,6 +334,65 @@ impl ThreatScorer {
         self.profiles.remove(bssid);
     }
 
+    /// Detects sudden RSSI spoofing jumps (>= 22 dBm within <= 2s after >= 3 baseline samples).
+    pub fn observe_rssi(&mut self, bssid: &str, ssid: Option<&str>, rssi: i8, is_trusted_infra: bool) {
+        if is_trusted_infra || rssi >= 0 || rssi < -110 {
+            return;
+        }
+        let now = Instant::now();
+        let mut jump_msg: Option<String> = None;
+        {
+            if !self.profiles.contains_key(bssid) && self.profiles.len() >= 4096 {
+                return;
+            }
+            let now_str = chrono::Local::now().format("%H:%M:%S").to_string();
+            let profile = self.profiles.entry(bssid.to_string()).or_insert_with(|| InternalProfile {
+                bssid: bssid.to_string(),
+                ssid: ssid.map(|s| s.to_string()),
+                score: 0.0,
+                evidence: Vec::new(),
+                first_seen: now,
+                last_update: now,
+                last_decay: now,
+                alert_count: 0,
+                first_seen_str: now_str,
+                recent_sources: Vec::new(),
+                rssi_baseline: None,
+            });
+            if ssid.is_some() && profile.ssid.is_none() {
+                profile.ssid = ssid.map(|s| s.to_string());
+            }
+            match profile.rssi_baseline {
+                None => {
+                    profile.rssi_baseline = Some((rssi as f32, now, 1));
+                }
+                Some((ema, last_seen, samples)) => {
+                    let dt = now.duration_since(last_seen).as_secs_f32();
+                    let diff = (rssi as f32 - ema).abs();
+                    if dt > 10.0 {
+                        profile.rssi_baseline = Some((rssi as f32, now, 1));
+                    } else if samples >= 3 && dt <= 2.0 && diff >= 22.0 {
+                        profile.rssi_baseline = Some((
+                            ema * 0.9 + (rssi as f32) * 0.1,
+                            now,
+                            samples.saturating_add(1),
+                        ));
+                        jump_msg = Some(format!(
+                            "Sudden RSSI spoofing jump of {:.0} dBm ({:.0} -> {} dBm in {:.2}s)",
+                            diff, ema, rssi, dt
+                        ));
+                    } else {
+                        let next_ema = ema * 0.75 + (rssi as f32) * 0.25;
+                        profile.rssi_baseline = Some((next_ema, now, samples.saturating_add(1)));
+                    }
+                }
+            }
+        }
+        if let Some(msg) = jump_msg {
+            self.add_evidence(bssid, ssid, "rssi_spoof", 18.0, &msg);
+        }
+    }
+
     pub fn get_all_profiles(&self) -> Vec<ThreatProfile> {
         let now = Instant::now();
         self.profiles.values()
@@ -353,6 +412,7 @@ impl ThreatScorer {
                     "MONITORING"
                 };
 
+                let vec = p.primary_attack_vector();
                 ThreatProfile {
                     bssid: p.bssid.clone(),
                     ssid: p.ssid.clone(),
@@ -366,7 +426,8 @@ impl ThreatScorer {
                     verdict: verdict.to_string(),
                     correlation_active: correlated,
                     distinct_sources: distinct,
-                    attack_vector: p.primary_attack_vector(),
+                    attack_tactic: tactic_for_vector(&vec).to_string(),
+                    attack_vector: vec,
                 }
             })
             .collect()
@@ -378,5 +439,40 @@ impl ThreatScorer {
             let decayed_score = p.score - (elapsed * DECAY_RATE_PER_SEC);
             decayed_score > PRUNE_BELOW
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detector_weights_and_tactic_mapping_cover_eapol_and_rssi() {
+        assert!((source_weight_multiplier("eapol_detector") - 1.9).abs() < f32::EPSILON);
+        assert!((source_weight_multiplier("rssi_spoof") - 1.5).abs() < f32::EPSILON);
+        assert!(tactic_for_vector("eapol_detector").starts_with("T1557.002"));
+        assert!(tactic_for_vector("rssi_spoof").starts_with("T1036"));
+        assert!(tactic_for_vector("deauth_detector").starts_with("T1498"));
+    }
+
+    #[test]
+    fn observe_rssi_flags_sudden_jump_after_baseline_only() {
+        let mut scorer = ThreatScorer::new();
+        let bssid = "AA:BB:CC:11:22:33";
+        for rssi in [-62, -61, -63] {
+            scorer.observe_rssi(bssid, Some("CorpWiFi"), rssi, false);
+        }
+        assert_eq!(scorer.get_score(bssid), 0.0);
+
+        // Sudden 28 dBm jump within 2s should add rssi_spoof evidence (18.0 * 1.5 = 27.0)
+        scorer.observe_rssi(bssid, Some("CorpWiFi"), -34, false);
+        assert!((scorer.get_score(bssid) - 27.0).abs() < 0.01);
+
+        // Trusted infra BSSID should never trigger rssi_spoof jump alert
+        let trusted = "00:11:22:33:44:55";
+        for rssi in [-65, -65, -65, -30] {
+            scorer.observe_rssi(trusted, Some("CampusAP"), rssi, true);
+        }
+        assert_eq!(scorer.get_score(trusted), 0.0);
     }
 }

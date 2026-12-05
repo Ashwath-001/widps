@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, lazy, Suspense } from 'react';
 import {
   Wifi,
   Activity,
@@ -14,6 +14,8 @@ import {
   ArrowUpRight,
   X,
   Shield,
+  Lock,
+  Crosshair,
 } from 'lucide-react';
 import StatCard from '../components/common/StatCard';
 import Card from '../components/common/Card';
@@ -23,6 +25,9 @@ import { useToastContext } from '../hooks/useToastContext';
 import { downloadCsv } from '../lib/csv';
 import { useSession } from '../components/auth/SessionContext';
 import type { AccessPoint } from '../types';
+import type { GuardianThreatLevel } from '../components/three/CyberSentinel3D';
+
+const CyberSentinel3D = lazy(() => import('../components/three/CyberSentinel3D'));
 
 function navigateTo(path: string) {
   window.history.pushState(null, '', path);
@@ -40,6 +45,55 @@ export default function Overview() {
   const [catFilter, setCatFilter] = useState<'all' | 'AuthorizedInfra' | 'PersonalHotspot' | 'RogueThreat'>('all');
   const [selectedAp, setSelectedAp] = useState<AccessPoint | null>(null);
   const [uptime, setUptime] = useState('0m');
+  const [posture, setPosture] = useState<{
+    containmentMode: string;
+    activeQuarantines: number;
+    autoScore: number;
+    topTactic: string;
+    topBssid: string | null;
+    topScore: number;
+  }>({
+    containmentMode: 'dry_run',
+    activeQuarantines: 0,
+    autoScore: 90,
+    topTactic: 'T1200 • Passive Spectrum Watch',
+    topBssid: null,
+    topScore: 0,
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    const pollPosture = async () => {
+      try {
+        const [cRes, tRes] = await Promise.all([fetch('/api/containment'), fetch('/api/threats')]);
+        if (cancelled) return;
+        const cJson = cRes.ok ? await cRes.json() : null;
+        const tJson = tRes.ok ? await tRes.json() : null;
+        const profiles = Array.isArray(tJson) ? tJson : [];
+        const highest = profiles.reduce(
+          (best: { score?: number; attack_tactic?: string; bssid?: string } | null, item) =>
+            !best || (item?.score ?? 0) > (best?.score ?? 0) ? item : best,
+          null
+        );
+        setPosture({
+          containmentMode: cJson?.policy?.mode || 'dry_run',
+          activeQuarantines: cJson?.active_count ?? 0,
+          autoScore: cJson?.policy?.auto_quarantine_score ?? 90,
+          topTactic: highest?.attack_tactic || 'T1200 • Passive Spectrum Watch',
+          topBssid: highest?.bssid || null,
+          topScore: Math.round(highest?.score ?? 0),
+        });
+      } catch {
+        // Offline / initializing
+      }
+    };
+    pollPosture();
+    const timer = setInterval(pollPosture, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
 
   useEffect(() => {
     const updateUptime = () => {
@@ -66,6 +120,14 @@ export default function Overview() {
   const mediumAlerts = activeAlerts.filter((a) => a.severity === 'Medium');
   const lowAlerts = activeAlerts.filter((a) => a.severity === 'Low');
   const suspiciousNets = networks.filter((n) => n.status !== 'Normal' || n.category === 'RogueThreat');
+  const guardianLevel: GuardianThreatLevel =
+    criticalAlerts.length > 0
+      ? 'CRITICAL'
+      : highAlerts.length > 0
+      ? 'HIGH'
+      : mediumAlerts.length > 0 || suspiciousNets.length > 0
+      ? 'MEDIUM'
+      : 'LOW';
 
   const filteredNetworks = networks.filter((ap) => {
     if (catFilter !== 'all' && ap.category !== catFilter) return false;
@@ -280,6 +342,131 @@ export default function Overview() {
           delay={0.08}
         />
       </div>
+
+      {/* 3D Digital Twin Cyber Guardian & Live Defense Posture */}
+      <Card className="p-4 sm:p-5" delay={0.09}>
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+          <div className="xl:col-span-5">
+            <Suspense
+              fallback={
+                <div className="w-full h-[300px] sm:h-[330px] rounded-xl bg-[var(--color-bg)] border border-[var(--color-border-soft)] flex items-center justify-center text-xs text-[var(--color-text-muted)]">
+                  Loading 3D Cyber Guardian...
+                </div>
+              }
+            >
+              <CyberSentinel3D
+                threatLevel={guardianLevel}
+                packetsPerSecond={status.packetsPerSecond}
+                activeAlerts={activeAlerts.length}
+                activeQuarantines={posture.activeQuarantines}
+                containmentMode={posture.containmentMode}
+              />
+            </Suspense>
+          </div>
+
+          <div className="xl:col-span-7 flex flex-col justify-between gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm sm:text-base font-semibold flex items-center gap-2">
+                  <Shield size={16} className="text-[var(--color-accent-cyan)]" />
+                  Cyber Guardian Digital Twin &amp; Defense Posture
+                </h3>
+                <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
+                  Interactive 3D RF perimeter guardian synced with live MITRE 802.11 threat modeling, SHAP AI, and containment rules.
+                </p>
+              </div>
+              <span
+                className={`text-[11px] data-mono px-2.5 py-1 rounded-full border self-start sm:self-auto ${
+                  posture.containmentMode === 'enforce'
+                    ? 'bg-red-500/12 text-red-300 border-red-500/35'
+                    : 'bg-sky-500/12 text-sky-300 border-sky-500/30'
+                }`}
+              >
+                Containment: {posture.containmentMode === 'enforce' ? 'ENFORCE' : 'DRY-RUN'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="p-3.5 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
+                <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)] mb-1">
+                  <span>Dominant 802.11 Threat Tactic</span>
+                  <Crosshair size={13} className="text-[var(--color-accent-warning)]" />
+                </div>
+                <p className="text-xs sm:text-sm font-semibold text-[var(--color-text)] truncate" title={posture.topTactic}>
+                  {posture.topTactic}
+                </p>
+                <p className="text-[11px] text-[var(--color-text-muted)] mt-1 data-mono">
+                  {posture.topBssid ? `Top target ${posture.topBssid} (score ${posture.topScore})` : 'No hostile emitters scoring > 5'}
+                </p>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
+                <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)] mb-1">
+                  <span>Active Quarantines &amp; Policy</span>
+                  <Lock size={13} className="text-[var(--color-accent-cyan)]" />
+                </div>
+                <p className="text-xs sm:text-sm font-semibold text-[var(--color-text)]">
+                  {posture.activeQuarantines} Isolated BSSID{posture.activeQuarantines === 1 ? '' : 's'}
+                </p>
+                <p className="text-[11px] text-[var(--color-text-muted)] mt-1 data-mono">
+                  {posture.autoScore > 0 ? `Auto-contain threshold: ≥ ${posture.autoScore}` : 'Auto-contain: Manual only'}
+                </p>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
+                <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)] mb-1">
+                  <span>Capture Pipeline Integrity</span>
+                  <Radio size={13} className="text-[var(--color-accent-green)]" />
+                </div>
+                <p className="text-xs sm:text-sm font-semibold text-[var(--color-text)]">
+                  Ch {status.currentChannel} · {status.pipeline?.processed?.toLocaleString() ?? 0} processed
+                </p>
+                <p className="text-[11px] text-[var(--color-text-muted)] mt-1 data-mono">
+                  Queue drops: {status.pipeline?.dropped ?? 0} · ML restarts: {status.pipeline?.mlRestarts ?? 0}
+                </p>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
+                <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)] mb-1">
+                  <span>Explainable AI Engine</span>
+                  <BrainCircuit size={13} className="text-[var(--color-accent-blue)]" />
+                </div>
+                <p className="text-xs sm:text-sm font-semibold text-[var(--color-text)] truncate">
+                  {status.aiModelStatus || 'Standby'}
+                </p>
+                <p className="text-[11px] text-[var(--color-text-muted)] mt-1">
+                  Plain-English TreeExplainer &amp; packet token decoding active
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => navigateTo('/intel')}
+                className="h-9 px-3.5 rounded-lg text-xs font-medium bg-[var(--color-accent-blue)] text-white hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                Manage Quarantines
+                <ArrowUpRight size={13} />
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateTo('/shap')}
+                className="h-9 px-3.5 rounded-lg text-xs font-medium border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                View AI Reasoning
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateTo('/threats')}
+                className="h-9 px-3.5 rounded-lg text-xs font-medium border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                Threat Scores &amp; Tactics
+              </button>
+            </div>
+          </div>
+        </div>
+      </Card>
 
       {/* System Health + Alert Breakdown + Quick Actions row */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
