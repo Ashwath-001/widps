@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import Sidebar from './components/layout/Sidebar';
 import TopBar from './components/layout/TopBar';
@@ -134,18 +134,28 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
-  return (
-    <div className="flex min-h-screen bg-[var(--color-bg)] ops-grid-bg">
-      {sidebarOpen && (
-        <div className="fixed inset-0 bg-black/55 backdrop-blur-xs z-30 lg:hidden" onClick={() => setSidebarOpen(false)} />
-      )}
+  useEffect(() => {
+    const anyDrawer = sidebarOpen || mobileFeedOpen || alertsOpen;
+    document.body.style.overflow = anyDrawer ? 'hidden' : '';
+    if (!anyDrawer) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSidebarOpen(false);
+        setMobileFeedOpen(false);
+        setAlertsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = '';
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [sidebarOpen, mobileFeedOpen, alertsOpen]);
 
-      <div
-        className={`fixed lg:relative z-40 lg:z-0 transition-transform duration-300 lg:translate-x-0 ${
-          sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-        }`}
-        data-hide-print
-      >
+  return (
+    <div className="flex min-h-[100dvh] bg-[var(--color-bg)] ops-grid-bg">
+      {/* Desktop persistent sidebar */}
+      <div className="hidden lg:block shrink-0" data-hide-print>
         <Sidebar
           active={page}
           onNavigate={handleNavigate}
@@ -154,6 +164,40 @@ export default function App() {
           onToggleCollapsed={() => setCollapsed((c) => !c)}
         />
       </div>
+
+      {/* Smooth mobile hamburger drawer */}
+      <AnimatePresence>
+        {sidebarOpen && (
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2, ease: 'easeOut' }}
+              className="fixed inset-0 bg-black/60 backdrop-blur-sm z-40 lg:hidden"
+              onClick={() => setSidebarOpen(false)}
+              data-hide-print
+            />
+            <motion.div
+              initial={{ x: '-100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '-100%' }}
+              transition={{ type: 'spring', stiffness: 360, damping: 36, mass: 0.8 }}
+              className="fixed left-0 top-0 bottom-0 z-50 lg:hidden will-change-transform"
+              data-hide-print
+            >
+              <Sidebar
+                active={page}
+                onNavigate={handleNavigate}
+                onOpenLanding={handleOpenLanding}
+                collapsed={false}
+                onToggleCollapsed={() => {}}
+                onCloseMobile={() => setSidebarOpen(false)}
+              />
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
 
       <div className="flex-1 flex flex-col min-w-0">
         <TopBar

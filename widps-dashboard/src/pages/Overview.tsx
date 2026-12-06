@@ -187,21 +187,21 @@ export default function Overview() {
             Live Wi-Fi activity, nearby networks, and active threats at a glance.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto">
           <button
             type="button"
             onClick={() => navigateTo('/settings')}
-            className="h-9 px-3.5 rounded-lg text-xs font-medium border border-[var(--color-border)] bg-[var(--color-card)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] hover:border-[var(--color-accent-cyan)]/40 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="h-9 px-3.5 rounded-lg text-xs font-medium border border-[var(--color-border)] bg-[var(--color-card)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] hover:border-[var(--color-accent-cyan)]/40 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
           >
             <SlidersHorizontal size={13} />
-            Sensor Settings
+            Settings
           </button>
           <button
             type="button"
             onClick={() => navigateTo('/network')}
-            className="h-9 px-3.5 rounded-lg text-xs font-medium bg-[var(--color-accent-blue)] text-white hover:opacity-90 inline-flex items-center gap-1.5 transition-opacity cursor-pointer"
+            className="h-9 px-3.5 rounded-lg text-xs font-semibold bg-[var(--color-accent-blue)] text-white hover:opacity-90 inline-flex items-center justify-center gap-1.5 transition-opacity cursor-pointer"
           >
-            Scan View
+            Wi-Fi Networks
             <ArrowUpRight size={13} />
           </button>
         </div>
@@ -344,12 +344,15 @@ export default function Overview() {
       </div>
 
       {/* 3D Digital Twin Cyber Guardian & Live Defense Posture */}
-      <Card className="p-4 sm:p-5" delay={0.09}>
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
+      <Card
+        className="p-4 sm:p-5 border-sky-400/25 bg-gradient-to-br from-[var(--color-card)] via-[var(--color-card)] to-sky-950/20 shadow-[0_12px_40px_-14px_rgba(56,189,248,0.18)]"
+        delay={0.09}
+      >
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-5 items-stretch">
           <div className="xl:col-span-5">
             <Suspense
               fallback={
-                <div className="w-full h-[300px] sm:h-[330px] rounded-xl bg-[var(--color-bg)] border border-[var(--color-border-soft)] flex items-center justify-center text-xs text-[var(--color-text-muted)]">
+                <div className="w-full h-[290px] sm:h-[340px] rounded-xl bg-[var(--color-bg)] border border-[var(--color-border-soft)] flex items-center justify-center text-xs text-[var(--color-text-muted)]">
                   Loading 3D Cyber Guardian...
                 </div>
               }
@@ -364,106 +367,104 @@ export default function Overview() {
             </Suspense>
           </div>
 
-          <div className="xl:col-span-7 flex flex-col justify-between gap-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm sm:text-base font-semibold flex items-center gap-2">
-                    <Shield size={16} className="text-[var(--color-accent-cyan)]" />
-                    Cyber Guardian &amp; Security Posture
-                  </h3>
-                  <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
-                    Live security assistant synced with AI detection, threat scores, and automated protection rules.
-                  </p>
-                </div>
-                <span
-                  className={`text-[11px] font-medium px-2.5 py-1 rounded-full border self-start sm:self-auto ${
-                    posture.containmentMode === 'enforce'
-                      ? 'bg-red-500/12 text-red-300 border-red-500/35'
-                      : 'bg-sky-500/12 text-sky-300 border-sky-500/30'
-                  }`}
-                >
-                  Protection: {posture.containmentMode === 'enforce' ? 'Auto-Block Active' : 'Alert-Only Mode'}
-                </span>
+          <div className="xl:col-span-7 flex flex-col justify-between gap-3.5 sm:gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-semibold flex items-center gap-2">
+                  <Shield size={16} className="text-[var(--color-accent-cyan)] shrink-0" />
+                  <span>Cyber Guardian &amp; Security Posture</span>
+                </h3>
+                <p className="text-xs text-[var(--color-text-secondary)] mt-0.5 leading-relaxed">
+                  Synced with AI threat detection, risk scoring, and automated device blocking.
+                </p>
               </div>
+              <span
+                className={`text-[11px] font-semibold px-2.5 py-1 rounded-full border self-start sm:self-auto whitespace-nowrap shrink-0 ${
+                  posture.containmentMode === 'enforce'
+                    ? 'bg-red-500/15 text-red-300 border-red-500/40'
+                    : 'bg-sky-500/15 text-sky-300 border-sky-400/35'
+                }`}
+              >
+                {posture.containmentMode === 'enforce' ? 'Auto-Block Active' : 'Alert-Only Mode'}
+              </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="p-3.5 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
-                <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)] mb-1">
-                  <span>Primary Security Focus</span>
-                  <Crosshair size={13} className="text-[var(--color-accent-warning)]" />
+            <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2.5 sm:gap-3">
+              <div className="p-3 sm:p-3.5 rounded-xl bg-[var(--color-bg)]/85 border border-[var(--color-border-soft)] min-w-0">
+                <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--color-text-muted)] mb-1">
+                  <span className="truncate">Security Focus</span>
+                  <Crosshair size={13} className="text-[var(--color-accent-warning)] shrink-0" />
                 </div>
                 <p className="text-xs sm:text-sm font-semibold text-[var(--color-text)] truncate" title={posture.topTactic}>
-                  {posture.topBssid ? posture.topTactic : 'All Clear — Passive Wi-Fi Monitoring'}
+                  {posture.topBssid ? posture.topTactic : 'All Clear'}
                 </p>
-                <p className="text-[11px] text-[var(--color-text-muted)] mt-1 data-mono">
-                  {posture.topBssid ? `Top flagged device ${posture.topBssid} (risk ${posture.topScore}/100)` : 'No suspicious wireless activity detected'}
+                <p className="text-[11px] text-[var(--color-text-muted)] mt-1 truncate">
+                  {posture.topBssid ? `${posture.topBssid} (risk ${posture.topScore}/100)` : 'No suspicious devices'}
                 </p>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
-                <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)] mb-1">
-                  <span>Active Quarantines &amp; Policy</span>
-                  <Lock size={13} className="text-[var(--color-accent-cyan)]" />
+              <div className="p-3 sm:p-3.5 rounded-xl bg-[var(--color-bg)]/85 border border-[var(--color-border-soft)] min-w-0">
+                <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--color-text-muted)] mb-1">
+                  <span className="truncate">Quarantines</span>
+                  <Lock size={13} className="text-[var(--color-accent-cyan)] shrink-0" />
                 </div>
-                <p className="text-xs sm:text-sm font-semibold text-[var(--color-text)]">
-                  {posture.activeQuarantines} Isolated BSSID{posture.activeQuarantines === 1 ? '' : 's'}
+                <p className="text-xs sm:text-sm font-semibold text-[var(--color-text)] truncate">
+                  {posture.activeQuarantines} Isolated MAC{posture.activeQuarantines === 1 ? '' : 's'}
                 </p>
-                <p className="text-[11px] text-[var(--color-text-muted)] mt-1 data-mono">
-                  {posture.autoScore > 0 ? `Auto-contain threshold: ≥ ${posture.autoScore}` : 'Auto-contain: Manual only'}
+                <p className="text-[11px] text-[var(--color-text-muted)] mt-1 truncate">
+                  {posture.autoScore > 0 ? `Auto-block ≥ ${posture.autoScore}` : 'Manual block only'}
                 </p>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
-                <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)] mb-1">
-                  <span>Capture Pipeline Integrity</span>
-                  <Radio size={13} className="text-[var(--color-accent-green)]" />
+              <div className="p-3 sm:p-3.5 rounded-xl bg-[var(--color-bg)]/85 border border-[var(--color-border-soft)] min-w-0">
+                <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--color-text-muted)] mb-1">
+                  <span className="truncate">Sensor Pipeline</span>
+                  <Radio size={13} className="text-[var(--color-accent-green)] shrink-0" />
                 </div>
-                <p className="text-xs sm:text-sm font-semibold text-[var(--color-text)]">
-                  Ch {status.currentChannel} · {status.pipeline?.processed?.toLocaleString() ?? 0} processed
+                <p className="text-xs sm:text-sm font-semibold text-[var(--color-text)] truncate">
+                  Ch {status.currentChannel} · {status.pipeline?.processed?.toLocaleString() ?? 0} frames
                 </p>
-                <p className="text-[11px] text-[var(--color-text-muted)] mt-1 data-mono">
-                  Queue drops: {status.pipeline?.dropped ?? 0} · ML restarts: {status.pipeline?.mlRestarts ?? 0}
+                <p className="text-[11px] text-[var(--color-text-muted)] mt-1 truncate">
+                  Drops: {status.pipeline?.dropped ?? 0} · Restarts: {status.pipeline?.mlRestarts ?? 0}
                 </p>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border-soft)]">
-                <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)] mb-1">
-                  <span>AI Defense Engine</span>
-                  <BrainCircuit size={13} className="text-[var(--color-accent-blue)]" />
+              <div className="p-3 sm:p-3.5 rounded-xl bg-[var(--color-bg)]/85 border border-[var(--color-border-soft)] min-w-0">
+                <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--color-text-muted)] mb-1">
+                  <span className="truncate">AI Engine</span>
+                  <BrainCircuit size={13} className="text-[var(--color-accent-blue)] shrink-0" />
                 </div>
                 <p className="text-xs sm:text-sm font-semibold text-[var(--color-text)] truncate">
                   {status.aiModelStatus || 'Standby'}
                 </p>
-                <p className="text-[11px] text-[var(--color-text-muted)] mt-1">
-                  Real-time attack classification &amp; plain-English explanations
+                <p className="text-[11px] text-[var(--color-text-muted)] mt-1 truncate">
+                  Live classification &amp; XAI
                 </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <div className="grid grid-cols-1 min-[420px]:grid-cols-3 sm:flex sm:flex-wrap items-center gap-2 pt-0.5">
               <button
                 type="button"
                 onClick={() => navigateTo('/intel')}
-                className="h-9 px-3.5 rounded-lg text-xs font-medium bg-[var(--color-accent-blue)] text-white hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer"
+                className="h-9 px-3.5 rounded-lg text-xs font-semibold bg-[var(--color-accent-blue)] text-white hover:opacity-90 inline-flex items-center justify-center gap-1.5 shadow-[0_0_18px_rgba(56,189,248,0.22)] cursor-pointer"
               >
-                Manage Quarantines
+                <span>Quarantines</span>
                 <ArrowUpRight size={13} />
               </button>
               <button
                 type="button"
                 onClick={() => navigateTo('/shap')}
-                className="h-9 px-3.5 rounded-lg text-xs font-medium border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] inline-flex items-center gap-1.5 cursor-pointer"
+                className="h-9 px-3.5 rounded-lg text-xs font-medium border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                View AI Reasoning
+                Explanations
               </button>
               <button
                 type="button"
                 onClick={() => navigateTo('/threats')}
-                className="h-9 px-3.5 rounded-lg text-xs font-medium border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] inline-flex items-center gap-1.5 cursor-pointer"
+                className="h-9 px-3.5 rounded-lg text-xs font-medium border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                Threat Scores &amp; Tactics
+                Active Threats
               </button>
             </div>
           </div>

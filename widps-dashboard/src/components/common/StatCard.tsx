@@ -44,29 +44,29 @@ export default function StatCard({
   return (
     <Card
       delay={delay}
-      className={`p-5 ${onClick ? 'cursor-pointer hover:border-[var(--color-accent-cyan)]/45 hover:-translate-y-0.5 transition-all' : ''}`}
+      className={`p-3.5 sm:p-4.5 ${onClick ? 'cursor-pointer hover:border-[var(--color-accent-cyan)]/45 hover:-translate-y-0.5 transition-all' : ''}`}
     >
       <div
         onClick={onClick}
         role={onClick ? 'button' : undefined}
         tabIndex={onClick ? 0 : undefined}
         onKeyDown={onClick ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } } : undefined}
-        className="flex items-start justify-between focus:outline-none"
+        className="flex items-start justify-between gap-2 focus:outline-none min-w-0"
       >
-        <div>
-          <p className="text-xs font-semibold text-[var(--color-text-secondary)] uppercase tracking-wide">{label}</p>
-          <p className={`mt-2 text-2xl font-bold ${TONE_COLORS[tone]}`}>
+        <div className="min-w-0">
+          <p className="text-[11px] font-semibold text-[var(--color-text-secondary)] uppercase tracking-wide truncate">{label}</p>
+          <p className={`mt-1.5 text-xl sm:text-2xl font-bold leading-none ${TONE_COLORS[tone]}`}>
             <AnimatedNumber value={value} decimals={decimals} suffix={suffix} />
           </p>
           {subtext && (
-            <p className="mt-1 text-xs text-[var(--color-text-muted)] flex items-center gap-1">
-              <span>{subtext}</span>
-              {onClick && <span className="text-[var(--color-accent-cyan)]">→</span>}
+            <p className="mt-1.5 text-[11px] text-[var(--color-text-muted)] flex items-center gap-1 truncate">
+              <span className="truncate">{subtext}</span>
+              {onClick && <span className="text-[var(--color-accent-cyan)] shrink-0">→</span>}
             </p>
           )}
         </div>
-        <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${ICON_BG[tone]}`}>
-          <Icon size={18} strokeWidth={2} />
+        <div className={`w-9 h-9 sm:w-10 sm:h-10 rounded-lg flex items-center justify-center shrink-0 ${ICON_BG[tone]}`}>
+          <Icon size={17} strokeWidth={2} />
         </div>
       </div>
     </Card>

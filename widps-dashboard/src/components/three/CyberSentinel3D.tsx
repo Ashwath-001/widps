@@ -15,12 +15,12 @@ export interface CyberSentinel3DProps {
 
 const LEVEL_PALETTE: Record<
   GuardianThreatLevel,
-  { primary: number; accent: number; css: string; label: string }
+  { primary: number; accent: number; css: string; label: string; shortLabel: string }
 > = {
-  LOW: { primary: 0x38bdf8, accent: 0x22d3ee, css: '#38bdf8', label: 'PERIMETER NOMINAL' },
-  MEDIUM: { primary: 0xf59e0b, accent: 0xfbbf24, css: '#f59e0b', label: 'ELEVATED VIGILANCE' },
-  HIGH: { primary: 0xf97316, accent: 0xfb923c, css: '#f97316', label: 'ACTIVE INTERCEPTION' },
-  CRITICAL: { primary: 0xef4444, accent: 0xf87171, css: '#ef4444', label: 'CRITICAL ALERT LOCK' },
+  LOW: { primary: 0x38bdf8, accent: 0x22d3ee, css: '#38bdf8', label: 'PERIMETER NOMINAL', shortLabel: 'SENTINEL · NOMINAL' },
+  MEDIUM: { primary: 0xf59e0b, accent: 0xfbbf24, css: '#f59e0b', label: 'ELEVATED VIGILANCE', shortLabel: 'SENTINEL · ELEVATED' },
+  HIGH: { primary: 0xf97316, accent: 0xfb923c, css: '#f97316', label: 'ACTIVE INTERCEPTION', shortLabel: 'SENTINEL · ACTIVE' },
+  CRITICAL: { primary: 0xef4444, accent: 0xf87171, css: '#ef4444', label: 'CRITICAL ALERT LOCK', shortLabel: 'SENTINEL · CRITICAL' },
 };
 
 function addEdgeLines(
@@ -437,7 +437,15 @@ export default function CyberSentinel3D({
   const meta = LEVEL_PALETTE[threatLevel];
 
   return (
-    <div className="relative w-full h-[300px] sm:h-[330px] rounded-xl overflow-hidden bg-[radial-gradient(ellipse_at_center,rgba(56,189,248,0.12)_0%,rgba(10,14,23,0.92)_72%)] border border-[var(--color-border-soft)] select-none">
+    <div
+      className="relative w-full h-[290px] sm:h-[340px] rounded-xl overflow-hidden bg-[radial-gradient(ellipse_at_center,rgba(56,189,248,0.16)_0%,rgba(10,14,23,0.95)_74%)] border border-sky-400/20 shadow-[inset_0_0_48px_rgba(56,189,248,0.08)] select-none"
+    >
+      <div
+        className="pointer-events-none absolute inset-0 opacity-45"
+        style={{
+          background: `radial-gradient(circle at 50% 48%, ${meta.css}24 0%, transparent 62%)`,
+        }}
+      />
       {webglError ? (
         <div className="w-full h-full flex flex-col items-center justify-center gap-2 text-center px-4">
           <ShieldCheck size={48} style={{ color: meta.css }} />
@@ -453,32 +461,32 @@ export default function CyberSentinel3D({
       )}
 
       {/* Top HUD Bar */}
-      <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-center justify-between gap-2">
-        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md border border-white/10">
+      <div className="pointer-events-none absolute top-2.5 sm:top-3 left-2.5 sm:left-3 right-2.5 sm:right-3 flex items-center justify-between gap-2">
+        <div className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/15 min-w-0">
           <span
-            className="w-2 h-2 rounded-full animate-pulse"
+            className="w-2 h-2 rounded-full shrink-0 animate-pulse"
             style={{ backgroundColor: meta.css }}
           />
-          <span className="text-[10px] data-mono font-semibold tracking-wider text-white">
-            CYBER SENTINEL · {meta.label}
+          <span className="text-[10px] data-mono font-semibold tracking-wider text-white whitespace-nowrap truncate">
+            {meta.shortLabel}
           </span>
         </div>
-        <span className="text-[10px] data-mono px-2 py-1 rounded-full bg-black/55 backdrop-blur-md border border-white/10 text-slate-300">
-          {containmentMode === 'enforce' ? 'ENFORCE' : 'DRY-RUN'}
+        <span className="text-[10px] data-mono font-semibold px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-sky-300 whitespace-nowrap shrink-0">
+          {containmentMode === 'enforce' ? 'AUTO-BLOCK' : 'ALERT-ONLY'}
         </span>
       </div>
 
       {/* Bottom HUD Strip */}
-      <div className="pointer-events-none absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2 text-[10px] data-mono text-slate-300">
-        <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-black/55 backdrop-blur-md border border-white/10">
+      <div className="pointer-events-none absolute bottom-2.5 sm:bottom-3 left-2.5 sm:left-3 right-2.5 sm:right-3 flex items-center justify-between gap-2 text-[10px] data-mono text-slate-300">
+        <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-black/65 backdrop-blur-md border border-white/15 whitespace-nowrap truncate">
           <span>{packetsPerSecond} pkt/s</span>
-          <span className="opacity-40">|</span>
-          <span>{activeAlerts} active alerts</span>
-          <span className="opacity-40">|</span>
-          <span>{activeQuarantines} quarantined</span>
+          <span className="opacity-40">·</span>
+          <span>{activeAlerts} alert{activeAlerts === 1 ? '' : 's'}</span>
+          <span className="opacity-40">·</span>
+          <span>{activeQuarantines} blocked</span>
         </div>
-        <span className="hidden sm:inline px-2 py-1 rounded-lg bg-black/55 backdrop-blur-md border border-white/10 text-slate-400">
-          Click 3D Sentinel to Pulse Scan
+        <span className="hidden sm:inline px-2 py-1 rounded-lg bg-black/65 backdrop-blur-md border border-white/15 text-slate-400 whitespace-nowrap shrink-0">
+          Tap Sentinel to Pulse
         </span>
       </div>
     </div>

@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 
@@ -7,6 +8,13 @@ export default defineConfig(({ mode }) => {
   const apiTarget = env.WIDPS_API_TARGET || 'http://127.0.0.1:8787'
   const host = env.WIDPS_DEV_HOST || '127.0.0.1'
   const port = Number(env.WIDPS_DEV_PORT || 5173)
+  const https =
+    env.WIDPS_HTTPS_CERT && env.WIDPS_HTTPS_KEY
+      ? {
+          cert: fs.readFileSync(env.WIDPS_HTTPS_CERT),
+          key: fs.readFileSync(env.WIDPS_HTTPS_KEY),
+        }
+      : undefined
   const proxy = {
     '/api': {
       target: apiTarget,
@@ -15,8 +23,8 @@ export default defineConfig(({ mode }) => {
   }
   return {
     plugins: [react()],
-    server: { host, port, proxy },
-    preview: { host, port, proxy },
+    server: { host, port, proxy, ...(https ? { https } : {}) },
+    preview: { host, port, proxy, ...(https ? { https } : {}) },
     build: {
       rollupOptions: {
         output: {
