@@ -62,6 +62,31 @@ function RssiSparkline({ history }: { history?: number[] }) {
   );
 }
 
+/** Summarizes verbose RSN/WPA IE signatures for compact table rendering while keeping the raw signature on hover/inspector. */
+function formatShortSecurity(raw?: string): string {
+  if (!raw || raw === 'OPEN') return 'OPEN';
+  const hasSae = raw.includes('SAE');
+  const hasPsk = raw.includes('PSK');
+  const hasEap = raw.includes('EAP') || raw.includes('802.1X');
+  const hasRsn = raw.includes('RSN');
+  const hasWpa = raw.includes('WPA[');
+  const hasTkip = raw.includes('TKIP');
+  const hasPmfReq = raw.includes('pmf=Req');
+
+  let base = raw;
+  if (hasSae && hasPsk) base = 'WPA2/3-PSK';
+  else if (hasSae) base = 'WPA3-SAE';
+  else if (hasWpa && hasRsn) base = hasEap ? 'WPA/2-Ent' : 'WPA/WPA2';
+  else if (hasRsn) base = hasEap ? 'WPA2-Ent' : 'WPA2-PSK';
+  else if (hasWpa) base = 'WPA-TKIP';
+  else if (raw.includes('WEP')) base = 'WEP';
+
+  const flags: string[] = [];
+  if (hasPmfReq && !hasSae) flags.push('PMF');
+  if (hasTkip && hasRsn && !hasWpa) flags.push('TKIP');
+  return flags.length > 0 ? `${base} (${flags.join('+')})` : base;
+}
+
 export default function LiveNetwork() {
   const accessPoints = useScannedNetworks();
   const status = useSystemStatus();
@@ -129,19 +154,19 @@ export default function LiveNetwork() {
         </Card>
       ) : (
         <Card className="overflow-x-auto" hover={false} delay={0.05}>
-          <table className="w-full text-sm min-w-[900px]">
+          <table className="w-full text-xs sm:text-sm">
             <thead>
-              <tr className="border-b border-[var(--color-border)] text-left text-xs text-[var(--color-text-secondary)] uppercase tracking-wide">
-                <th className="px-4 py-3 font-medium">Network Name (SSID)</th>
-                <th className="px-4 py-3 font-medium">BSSID (MAC Address)</th>
-                <th className="px-4 py-3 font-medium">Channel</th>
-                <th className="px-4 py-3 font-medium">Signal (RSSI)</th>
-                <th className="px-4 py-3 font-medium">RSSI History</th>
-                <th className="px-4 py-3 font-medium">Vendor</th>
-                <th className="px-4 py-3 font-medium">Category</th>
-                <th className="px-4 py-3 font-medium">Encryption</th>
-                <th className="px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3 font-medium text-right">Last Seen</th>
+              <tr className="border-b border-[var(--color-border)] text-left text-[11px] text-[var(--color-text-secondary)] uppercase tracking-wide">
+                <th className="px-2.5 py-2.5 font-medium">Network (SSID)</th>
+                <th className="px-2.5 py-2.5 font-medium">BSSID</th>
+                <th className="px-2 py-2.5 font-medium text-center">Ch</th>
+                <th className="px-2.5 py-2.5 font-medium">Signal</th>
+                <th className="px-2.5 py-2.5 font-medium hidden 2xl:table-cell">History</th>
+                <th className="px-2.5 py-2.5 font-medium hidden lg:table-cell">Vendor</th>
+                <th className="px-2.5 py-2.5 font-medium">Category</th>
+                <th className="px-2.5 py-2.5 font-medium">Security</th>
+                <th className="px-2.5 py-2.5 font-medium">Status</th>
+                <th className="px-2.5 py-2.5 font-medium text-right hidden md:table-cell">Seen</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--color-border-soft)]">
@@ -151,15 +176,15 @@ export default function LiveNetwork() {
                   onClick={() => setSelected(ap)}
                   className="hover:bg-white/[0.03] transition-colors cursor-pointer"
                 >
-                  <td className="px-4 py-3 font-medium text-[var(--color-text)]">
+                  <td className="px-2.5 py-2.5 font-medium text-[var(--color-text)] max-w-[130px] truncate" title={ap.ssid || '<Hidden SSID>'}>
                     {ap.ssid || <span className="italic text-[var(--color-text-muted)]">&lt;Hidden SSID&gt;</span>}
                   </td>
-                  <td className="px-4 py-3 data-mono text-[var(--color-accent-blue)]">{ap.bssid}</td>
-                  <td className="px-4 py-3 data-mono">{ap.channel}</td>
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-2">
+                  <td className="px-2.5 py-2.5 data-mono text-xs text-[var(--color-accent-blue)] whitespace-nowrap">{ap.bssid}</td>
+                  <td className="px-2 py-2.5 data-mono text-xs text-center whitespace-nowrap">{ap.channel}</td>
+                  <td className="px-2.5 py-2.5 whitespace-nowrap">
+                    <div className="flex items-center gap-1.5">
                       <span className="data-mono text-xs">{ap.rssi} dBm</span>
-                      <div className="flex items-end gap-[2px] h-3">
+                      <div className="hidden sm:flex items-end gap-[2px] h-3">
                         {[0, 1, 2, 3].map((i) => (
                           <span
                             key={i}
@@ -170,16 +195,20 @@ export default function LiveNetwork() {
                       </div>
                     </div>
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-2.5 py-2.5 hidden 2xl:table-cell">
                     <RssiSparkline history={ap.rssiHistory} />
                   </td>
-                  <td className="px-4 py-3 text-[var(--color-text-secondary)] text-xs">{ap.vendor || 'Unknown'}</td>
-                  <td className="px-4 py-3">
+                  <td className="px-2.5 py-2.5 text-[var(--color-text-secondary)] text-xs max-w-[125px] truncate hidden lg:table-cell" title={ap.vendor || 'Unknown'}>
+                    {ap.vendor || 'Unknown'}
+                  </td>
+                  <td className="px-2.5 py-2.5 whitespace-nowrap">
                     <CategoryBadge category={ap.category} />
                   </td>
-                  <td className="px-4 py-3 text-xs text-[var(--color-text-secondary)]">{ap.encryption || 'OPEN'}</td>
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-1.5 flex-wrap">
+                  <td className="px-2.5 py-2.5 text-xs text-[var(--color-text-secondary)] whitespace-nowrap data-mono" title={ap.encryption || 'OPEN'}>
+                    {formatShortSecurity(ap.encryption)}
+                  </td>
+                  <td className="px-2.5 py-2.5 whitespace-nowrap">
+                    <div className="flex items-center gap-1.5">
                       <StatusBadge status={ap.status || 'Normal'} />
                       {ap.isQuarantined && (
                         <span className="px-1.5 py-0.5 rounded text-[9px] data-mono font-semibold bg-red-500/15 text-red-300 border border-red-500/35">
@@ -188,7 +217,9 @@ export default function LiveNetwork() {
                       )}
                     </div>
                   </td>
-                  <td className="px-4 py-3 data-mono text-xs text-right text-[var(--color-text-muted)]">{ap.lastSeen}</td>
+                  <td className="px-2.5 py-2.5 data-mono text-xs text-right text-[var(--color-text-muted)] whitespace-nowrap hidden md:table-cell">
+                    {ap.lastSeen}
+                  </td>
                 </tr>
               ))}
             </tbody>

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import Card from '../components/common/Card';
 import QRScanner from '../components/common/QRScanner';
+import { ActionDialog } from '../components/common/ActionDialog';
 import { useToastContext } from '../hooks/useToastContext';
 import { useSession } from '../components/auth/SessionContext';
 import { triggerCriticalAudioAlarm, useSystemStatus } from '../hooks/useLiveData';
@@ -205,6 +206,7 @@ export default function SettingsPage() {
   const [dataSummary, setDataSummary] = useState<DataSummary | null>(null);
   const [siem, setSiem] = useState<SiemStatus | null>(null);
   const [resetBusy, setResetBusy] = useState(false);
+  const [confirmKind, setConfirmKind] = useState<'archive' | 'reset' | null>(null);
 
   const [ifaces, setIfaces] = useState<WirelessIface[]>([]);
   const [containPolicy, setContainPolicy] = useState<{
@@ -360,50 +362,46 @@ export default function SettingsPage() {
     }
   };
 
-  const handleArchiveAll = async () => {
-    if (!window.confirm('Archive all visible alerts? They will be exported cleanly to data/archive.')) return;
-    setResetBusy(true);
-    try {
-      const r = await fetch('/api/v1/alerts/archive', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirm: 'CLEAR' }),
-      });
-      const body = await r.json().catch(() => ({}));
-      if (!r.ok) {
-        toast.show(body?.error?.message || 'Archive failed', 'error');
-      } else {
-        toast.show(`Archived ${body.archived} alerts cleanly`, 'success');
-        await loadAll();
-      }
-    } catch {
-      toast.show('Sensor unreachable', 'error');
-    } finally {
-      setResetBusy(false);
-    }
+  const handleArchiveAll = () => {
+    setConfirmKind('archive');
   };
 
-  const handleResetCapture = async () => {
-    if (
-      !window.confirm(
-        'Reset ALL captured data (alerts, scanned networks, ML predictions, SHAP explanations, and client tracking) to start a fresh capture? User accounts and the audit log will remain intact.'
-      )
-    ) {
-      return;
-    }
+  const handleResetCapture = () => {
+    setConfirmKind('reset');
+  };
+
+  const executeConfirmDialog = async () => {
+    if (!confirmKind) return;
     setResetBusy(true);
     try {
-      const r = await fetch('/api/v1/data/reset', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirm: 'RESET' }),
-      });
-      const body = await r.json().catch(() => ({}));
-      if (!r.ok) {
-        toast.show(body?.error?.message || body?.error || 'Reset failed', 'error');
+      if (confirmKind === 'archive') {
+        const r = await fetch('/api/v1/alerts/archive', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ confirm: 'CLEAR' }),
+        });
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          toast.show(body?.error?.message || 'Archive failed', 'error');
+          return;
+        }
+        toast.show(`Archived ${body.archived} alerts cleanly`, 'success');
+        setConfirmKind(null);
+        await loadAll();
       } else {
+        const r = await fetch('/api/v1/data/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ confirm: 'RESET' }),
+        });
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          toast.show(body?.error?.message || body?.error || 'Reset failed', 'error');
+          return;
+        }
         localStorage.removeItem('widps_read_alerts');
         toast.show('Database & live stores reset for fresh capture', 'success');
+        setConfirmKind(null);
         await loadAll();
       }
     } catch {
@@ -1318,6 +1316,23 @@ export default function SettingsPage() {
           onClose={() => setQrOpen(false)}
         />
       )}
+
+      <ActionDialog
+        open={confirmKind !== null}
+        title={confirmKind === 'reset' ? 'Reset All Captured Data' : 'Archive Visible Alerts'}
+        description={
+          confirmKind === 'reset'
+            ? 'Reset ALL captured data (alerts, scanned networks, ML predictions, SHAP explanations, and client tracking) to start a fresh capture? User accounts and the audit log will remain intact.'
+            : 'Archive all visible alerts? They will be exported cleanly to data/archive and cleared from active lists.'
+        }
+        confirmLabel={confirmKind === 'reset' ? 'Reset Data' : 'Archive Alerts'}
+        tone={confirmKind === 'reset' ? 'danger' : 'default'}
+        busy={resetBusy}
+        onCancel={() => setConfirmKind(null)}
+        onConfirm={() => {
+          void executeConfirmDialog();
+        }}
+      />
     </div>
   );
 }

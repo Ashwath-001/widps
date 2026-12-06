@@ -213,7 +213,7 @@ export default function App() {
           onToggleTheme={toggleTheme}
         />
 
-        <main className="flex-1 p-4 sm:p-6 lg:px-8 xl:px-10 pb-20 w-full min-w-0">
+        <main className="flex-1 p-4 sm:p-5 lg:px-5 2xl:px-8 pb-20 w-full min-w-0">
           <ConnectionBanner />
           <AnimatePresence mode="popLayout">
             <motion.div

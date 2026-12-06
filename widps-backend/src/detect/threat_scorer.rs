@@ -129,7 +129,7 @@ struct InternalProfile {
     first_seen_str: String,
     // Correlation tracking
     recent_sources: Vec<(String, Instant)>,
-    rssi_baseline: Option<(f32, Instant, u32)>, // (ema_rssi, last_seen, samples)
+    rssi_baseline: Option<(f32, Instant, u32, u8)>, // (ema_rssi, last_seen, samples, rx_channel)
 }
 
 impl InternalProfile {
@@ -372,8 +372,20 @@ impl ThreatScorer {
     }
 
     /// Detects sudden RSSI spoofing jumps (>= 26 dBm within <= 2s after >= 3 strong baseline samples).
-    pub fn observe_rssi(&mut self, bssid: &str, ssid: Option<&str>, rssi: i8, is_trusted_infra: bool) {
+    /// Ignores off-channel adjacent bleed (`ap_channel != rx_channel`) and resets baseline across hops.
+    pub fn observe_rssi(
+        &mut self,
+        bssid: &str,
+        ssid: Option<&str>,
+        rssi: i8,
+        rx_channel: u8,
+        ap_channel: Option<u8>,
+        is_trusted_infra: bool,
+    ) {
         if is_trusted_infra || rssi >= 0 || rssi < -82 {
+            return;
+        }
+        if ap_channel.is_some_and(|ch| ch > 0 && rx_channel > 0 && ch != rx_channel) {
             return;
         }
         let now = Instant::now();
@@ -407,18 +419,19 @@ impl ThreatScorer {
             }
             match profile.rssi_baseline {
                 None => {
-                    profile.rssi_baseline = Some((rssi as f32, now, 1));
+                    profile.rssi_baseline = Some((rssi as f32, now, 1, rx_channel));
                 }
-                Some((ema, last_seen, samples)) => {
+                Some((ema, last_seen, samples, prev_channel)) => {
                     let dt = now.duration_since(last_seen).as_secs_f32();
                     let diff = (rssi as f32 - ema).abs();
-                    if dt > 10.0 {
-                        profile.rssi_baseline = Some((rssi as f32, now, 1));
+                    if dt > 10.0 || prev_channel != rx_channel {
+                        profile.rssi_baseline = Some((rssi as f32, now, 1, rx_channel));
                     } else if samples >= 3 && dt <= 2.0 && diff >= 26.0 {
                         profile.rssi_baseline = Some((
                             ema * 0.9 + (rssi as f32) * 0.1,
                             now,
                             samples.saturating_add(1),
+                            rx_channel,
                         ));
                         let ready = profile
                             .last_rssi_alert
@@ -426,13 +439,13 @@ impl ThreatScorer {
                         if ready {
                             profile.last_rssi_alert = Some(now);
                             jump_msg = Some(format!(
-                                "Sudden RSSI spoofing jump of {:.0} dBm ({:.0} -> {} dBm in {:.2}s)",
-                                diff, ema, rssi, dt
+                                "Sudden RSSI spoofing jump of {:.0} dBm on Ch {} ({:.0} -> {} dBm in {:.2}s)",
+                                diff, rx_channel, ema, rssi, dt
                             ));
                         }
                     } else {
                         let next_ema = ema * 0.75 + (rssi as f32) * 0.25;
-                        profile.rssi_baseline = Some((next_ema, now, samples.saturating_add(1)));
+                        profile.rssi_baseline = Some((next_ema, now, samples.saturating_add(1), rx_channel));
                     }
                 }
             }
@@ -510,18 +523,31 @@ mod tests {
         let mut scorer = ThreatScorer::new();
         let bssid = "AA:BB:CC:11:22:33";
         for rssi in [-62, -61, -63] {
-            scorer.observe_rssi(bssid, Some("CorpWiFi"), rssi, false);
+            scorer.observe_rssi(bssid, Some("CorpWiFi"), rssi, 6, Some(6), false);
         }
         assert_eq!(scorer.get_score(bssid), 0.0);
 
-        // Sudden 28 dBm jump within 2s should add rssi_spoof evidence (18.0 * 1.5 = 27.0)
-        scorer.observe_rssi(bssid, Some("CorpWiFi"), -34, false);
+        // Off-channel adjacent bleed (AP on Ch 6, receiver hopped to Ch 8) must never fire.
+        scorer.observe_rssi(bssid, Some("CorpWiFi"), -80, 8, Some(6), false);
+        assert_eq!(scorer.get_score(bssid), 0.0);
+
+        // Switching rx_channel resets baseline rather than firing across channels.
+        for rssi in [-34, -35, -36] {
+            scorer.observe_rssi(bssid, Some("CorpWiFi"), rssi, 8, None, false);
+        }
+        assert_eq!(scorer.get_score(bssid), 0.0);
+
+        // Same-channel 28 dBm jump within 2s after baseline should trigger rssi_spoof (18.0 * 1.5 = 27.0)
+        for rssi in [-62, -61, -63] {
+            scorer.observe_rssi(bssid, Some("CorpWiFi"), rssi, 6, Some(6), false);
+        }
+        scorer.observe_rssi(bssid, Some("CorpWiFi"), -34, 6, Some(6), false);
         assert!((scorer.get_score(bssid) - 27.0).abs() < 0.01);
 
         // Trusted infra BSSID should never trigger rssi_spoof jump alert
         let trusted = "00:11:22:33:44:55";
         for rssi in [-65, -65, -65, -30] {
-            scorer.observe_rssi(trusted, Some("CampusAP"), rssi, true);
+            scorer.observe_rssi(trusted, Some("CampusAP"), rssi, 1, Some(1), true);
         }
         assert_eq!(scorer.get_score(trusted), 0.0);
     }
@@ -550,7 +576,7 @@ mod tests {
         // Suppressed device ignores new evidence and RSSI jumps.
         scorer.add_evidence(bssid, Some("NeighborAP"), "rogue_ap", 50.0, "repeat");
         for rssi in [-50, -50, -50, -20] {
-            scorer.observe_rssi(bssid, Some("NeighborAP"), rssi, false);
+            scorer.observe_rssi(bssid, Some("NeighborAP"), rssi, 1, Some(1), false);
         }
         assert_eq!(scorer.get_score(bssid), 0.0);
 

@@ -18,6 +18,7 @@ pub struct Dot11Frame {
     pub src: String,
     pub dst: String,
     pub ssid: Option<String>,
+    pub ds_channel: Option<u8>,
     pub security: Option<String>,
     pub rssi: Option<i8>,
     pub seq_num: Option<u16>,
@@ -73,6 +74,26 @@ pub fn parse_ssid(data: &[u8], mut pos: usize) -> Option<String> {
     None
 }
 
+/// Extracts the AP's primary channel from DS Parameter Set (tag 3) or HT Operation (tag 61).
+pub fn parse_ds_channel(data: &[u8], mut pos: usize) -> Option<u8> {
+    let mut ht_primary = None;
+    while pos + 2 <= data.len() {
+        let tag = data[pos];
+        let len = data[pos + 1] as usize;
+        if pos + 2 + len > data.len() {
+            break;
+        }
+        if tag == 3 && len == 1 && data[pos + 2] > 0 {
+            return Some(data[pos + 2]);
+        }
+        if tag == 61 && len >= 1 && data[pos + 2] > 0 {
+            ht_primary = Some(data[pos + 2]);
+        }
+        pos += 2 + len;
+    }
+    ht_primary
+}
+
 pub fn parse_frame(data: &[u8], radiotap_len: usize, rssi: Option<i8>) -> Option<Dot11Frame> {
     if data.len() < radiotap_len + 24 {
         return None;
@@ -96,6 +117,7 @@ pub fn parse_frame(data: &[u8], radiotap_len: usize, rssi: Option<i8>) -> Option
     let bssid = format_mac(&data[radiotap_len + 16..radiotap_len + 22]);
 
     let mut ssid = None;
+    let mut ds_channel = None;
     let mut security = None;
 
     match frame_type {
@@ -103,6 +125,7 @@ pub fn parse_frame(data: &[u8], radiotap_len: usize, rssi: Option<i8>) -> Option
             if data.len() >= radiotap_len + 36 {
                 let tag_start = radiotap_len + 36;
                 ssid = parse_ssid(data, tag_start);
+                ds_channel = parse_ds_channel(data, tag_start);
                 security = ie_parser::security_signature(data, tag_start);
             }
         }
@@ -130,7 +153,7 @@ pub fn parse_frame(data: &[u8], radiotap_len: usize, rssi: Option<i8>) -> Option
     };
 
     Some(Dot11Frame {
-        frame_type, bssid, src, dst, ssid, security, rssi,
+        frame_type, bssid, src, dst, ssid, ds_channel, security, rssi,
         seq_num: Some(seq_num), retry, is_qos, protected, duration, reason_code,
     })
 }
@@ -463,5 +486,20 @@ mod tests {
         let e = parse_eapol_frame(&pkt, RT_LEN).unwrap();
         assert_eq!(e.message_num, 3);
         assert_eq!(e.bssid, "AA:BB:CC:DD:EE:FF");
+    }
+
+    #[test]
+    fn parses_ds_and_ht_primary_channel_from_beacon() {
+        let mut body = vec![0u8; 12];
+        body.extend(ssid_tag("TestNet"));
+        body.extend_from_slice(&[3, 1, 6]); // DS Parameter Set channel 6
+        let f = parse(&build(0x80, 0x00, 1, &body)).unwrap();
+        assert_eq!(f.ds_channel, Some(6));
+
+        let mut ht_body = vec![0u8; 12];
+        ht_body.extend(ssid_tag("TestNet5G"));
+        ht_body.extend_from_slice(&[61, 2, 36, 0]); // HT Operation primary channel 36
+        let f5 = parse(&build(0x80, 0x00, 1, &ht_body)).unwrap();
+        assert_eq!(f5.ds_channel, Some(36));
     }
 }

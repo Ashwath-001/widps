@@ -20,6 +20,7 @@ import {
 import StatCard from '../components/common/StatCard';
 import Card from '../components/common/Card';
 import StatusBadge from '../components/common/StatusBadge';
+import { ActionDialog } from '../components/common/ActionDialog';
 import { useSystemStatus, useScannedNetworks, useLiveAlerts } from '../hooks/useLiveData';
 import { useToastContext } from '../hooks/useToastContext';
 import { downloadCsv } from '../lib/csv';
@@ -43,6 +44,8 @@ export default function Overview() {
   const isAdmin = session?.role === 'admin';
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState<'all' | 'AuthorizedInfra' | 'PersonalHotspot' | 'RogueThreat'>('all');
+  const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false);
+  const [archiveBusy, setArchiveBusy] = useState(false);
   const [selectedAp, setSelectedAp] = useState<AccessPoint | null>(null);
   const [uptime, setUptime] = useState('0m');
   const [posture, setPosture] = useState<{
@@ -565,24 +568,7 @@ export default function Overview() {
             {isAdmin && (
               <QuickAction
                 label="Archive All Alerts"
-                onClick={() => {
-                  if (!window.confirm('Archive all alerts? They are exported to data/archive and hidden from the live view.')) return;
-                  fetch('/api/v1/alerts/archive', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ confirm: 'CLEAR' }),
-                  })
-                    .then(async (r) => ({ ok: r.ok, body: await r.json() }))
-                    .then(({ ok, body }) => {
-                      if (!ok) {
-                        toast.show(`Archive failed: ${body?.error?.message || 'unknown error'}`, 'error');
-                        return;
-                      }
-                      toast.show(`${body.archived} alerts archived cleanly`, 'success');
-                      setTimeout(() => window.location.reload(), 600);
-                    })
-                    .catch(() => toast.show('Failed to archive alerts', 'error'));
-                }}
+                onClick={() => setArchiveConfirmOpen(true)}
               />
             )}
           </div>
@@ -802,6 +788,35 @@ export default function Overview() {
           </div>
         </div>
       )}
+
+      <ActionDialog
+        open={archiveConfirmOpen}
+        title="Archive All Alerts"
+        description="Archive all visible alerts? They will be exported cleanly to data/archive and hidden from live views."
+        confirmLabel="Archive Alerts"
+        busy={archiveBusy}
+        onCancel={() => setArchiveConfirmOpen(false)}
+        onConfirm={() => {
+          setArchiveBusy(true);
+          fetch('/api/v1/alerts/archive', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ confirm: 'CLEAR' }),
+          })
+            .then(async (r) => ({ ok: r.ok, body: await r.json() }))
+            .then(({ ok, body }) => {
+              if (!ok) {
+                toast.show(`Archive failed: ${body?.error?.message || 'unknown error'}`, 'error');
+                return;
+              }
+              toast.show(`${body.archived} alerts archived cleanly`, 'success');
+              setArchiveConfirmOpen(false);
+              setTimeout(() => window.location.reload(), 600);
+            })
+            .catch(() => toast.show('Failed to archive alerts', 'error'))
+            .finally(() => setArchiveBusy(false));
+        }}
+      />
     </div>
   );
 }

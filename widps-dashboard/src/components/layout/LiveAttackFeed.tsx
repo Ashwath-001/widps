@@ -103,7 +103,7 @@ export default function LiveAttackFeed({ items, mobileOpen = false, onCloseMobil
   return (
     <>
       {/* Desktop persistent feed (xl+) */}
-      <aside className="hidden xl:flex flex-col w-[300px] shrink-0 border-l border-[var(--color-border)] bg-[var(--color-bg-elevated)]/95 backdrop-blur-xl h-screen sticky top-0">
+      <aside className="hidden xl:flex flex-col w-[256px] 2xl:w-[300px] shrink-0 border-l border-[var(--color-border)] bg-[var(--color-bg-elevated)]/95 backdrop-blur-xl h-screen sticky top-0">
         <div className="h-16 flex items-center justify-between px-4 border-b border-[var(--color-border)] shrink-0">
           <div className="flex items-center gap-2">
             <span className="relative flex items-center justify-center">

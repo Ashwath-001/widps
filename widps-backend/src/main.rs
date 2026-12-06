@@ -586,11 +586,12 @@ fn main() {
                     let vendor = oui_db.lookup(&parsed.bssid);
                     let rssi_val = parsed.rssi.unwrap_or(-70);
                     let security = parsed.security.clone().unwrap_or_else(|| "OPEN".to_string());
+                    let ap_channel = parsed.ds_channel.unwrap_or(channel);
 
                     let is_rogue = rogue_detector.process(
                         &ssid,
                         &parsed.bssid,
-                        channel,
+                        ap_channel,
                         parsed.rssi,
                         &security,
                         &oui_db,
@@ -607,7 +608,7 @@ fn main() {
                             id: format!("ap-{}", parsed.bssid.replace(':', "")),
                             ssid: ssid.clone(),
                             bssid: parsed.bssid.clone(),
-                            channel,
+                            channel: ap_channel,
                             rssi: rssi_val,
                             vendor: vendor.clone(),
                             encryption: security.clone(),
@@ -626,7 +627,7 @@ fn main() {
                         if (!ssid.is_empty() && ssid != "<hidden>" && !ssid.starts_with("<unresolved")) || entry.ssid == "<hidden>" || entry.ssid.starts_with("<unresolved") {
                             entry.ssid = ssid.clone();
                         }
-                        entry.channel = channel;
+                        entry.channel = ap_channel;
                         entry.rssi = rssi_val;
                         entry.encryption = security.clone();
                         entry.last_seen = now_str;
@@ -645,7 +646,7 @@ fn main() {
                     threat_intel.lock().unwrap().observe(
                         &parsed.bssid,
                         Some(&ssid),
-                        channel,
+                        ap_channel,
                         Some(&security),
                         &oui_db,
                     );
@@ -654,7 +655,7 @@ fn main() {
                     if seen_aps.insert(key) {
                         println!(
                             "[NEW AP] CH:{} | SSID:{} | BSSID:{} | RSSI:{} | Vendor:{} | Category:{}",
-                            channel,
+                            ap_channel,
                             ssid,
                             parsed.bssid,
                             parsed.rssi.map(|r| r.to_string()).unwrap_or_else(|| "?".into()),
@@ -662,7 +663,7 @@ fn main() {
                             cat
                         );
                         database.lock().unwrap().insert_network(
-                            &parsed.bssid, &ssid, channel, rssi_val, &vendor, &security,
+                            &parsed.bssid, &ssid, ap_channel, rssi_val, &vendor, &security,
                             if is_rogue { "Malicious" } else { "Normal" },
                         );
                         if cat == "PersonalHotspot" && config_flags.hotspot_alerts_enabled.load(Ordering::Relaxed) {
@@ -671,13 +672,13 @@ fn main() {
                                 Some(&parsed.bssid),
                                 alert::Severity::Medium,
                                 "Personal Hotspot Detected",
-                                &format!("SSID: {} | BSSID: {} | CH: {} | Vendor: {} | Sec: {}", ssid, parsed.bssid, channel, vendor, security),
+                                &format!("SSID: {} | BSSID: {} | CH: {} | Vendor: {} | Sec: {}", ssid, parsed.bssid, ap_channel, vendor, security),
                             );
                         }
                     }
 
                     if parsed.rssi.is_some() {
-                        threat_scorer.lock().unwrap().observe_rssi(&parsed.bssid, Some(&ssid), rssi_val, cat == "AuthorizedInfra");
+                        threat_scorer.lock().unwrap().observe_rssi(&parsed.bssid, Some(&ssid), rssi_val, channel, parsed.ds_channel, cat == "AuthorizedInfra");
                     }
                     if is_rogue {
                         threat_scorer.lock().unwrap().add_evidence(
@@ -733,6 +734,7 @@ fn main() {
                     let vendor = oui_db.lookup(&parsed.bssid);
                     let rssi_val = parsed.rssi.unwrap_or(-70);
                     let security = parsed.security.clone().unwrap_or_else(|| "OPEN".to_string());
+                    let ap_channel = parsed.ds_channel.unwrap_or(channel);
                     let is_karma = karma_detector.process_probe_response(&ssid, &parsed.bssid, &parsed.dst);
                     let (cat, randomized_mac) = {
                         let wl = whitelist.lock().unwrap();
@@ -745,7 +747,7 @@ fn main() {
                             id: format!("ap-{}", parsed.bssid.replace(':', "")),
                             ssid: ssid.clone(),
                             bssid: parsed.bssid.clone(),
-                            channel,
+                            channel: ap_channel,
                             rssi: rssi_val,
                             vendor: vendor.clone(),
                             encryption: security.clone(),
@@ -764,7 +766,7 @@ fn main() {
                         if (!ssid.is_empty() && ssid != "<hidden>" && !ssid.starts_with("<unresolved")) || entry.ssid == "<hidden>" || entry.ssid.starts_with("<unresolved") {
                             entry.ssid = ssid.clone();
                         }
-                        entry.channel = channel;
+                        entry.channel = ap_channel;
                         entry.rssi = rssi_val;
                         entry.encryption = security.clone();
                         entry.last_seen = now_str;
@@ -783,13 +785,13 @@ fn main() {
                     threat_intel.lock().unwrap().observe(
                         &parsed.bssid,
                         Some(&ssid),
-                        channel,
+                        ap_channel,
                         Some(&security),
                         &oui_db,
                     );
 
                     if parsed.rssi.is_some() {
-                        threat_scorer.lock().unwrap().observe_rssi(&parsed.bssid, Some(&ssid), rssi_val, cat == "AuthorizedInfra");
+                        threat_scorer.lock().unwrap().observe_rssi(&parsed.bssid, Some(&ssid), rssi_val, channel, parsed.ds_channel, cat == "AuthorizedInfra");
                     }
                     if is_karma {
                         threat_scorer.lock().unwrap().add_evidence(

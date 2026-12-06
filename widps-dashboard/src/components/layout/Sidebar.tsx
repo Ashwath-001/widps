@@ -34,7 +34,7 @@ export default function Sidebar({
   return (
     <aside
       className={`h-[100dvh] sticky top-0 flex flex-col border-r border-[var(--color-border)] bg-[var(--color-bg-elevated)]/95 backdrop-blur-xl transition-[width] duration-300 ease-out shadow-2xl lg:shadow-none ${
-        collapsed ? 'w-[72px]' : 'w-[272px] sm:w-[244px]'
+        collapsed ? 'w-[72px]' : 'w-[272px] sm:w-[224px] 2xl:w-[244px]'
       }`}
     >
       <div className="h-14 sm:h-16 flex items-center justify-between gap-2 px-4 border-b border-[var(--color-border)] shrink-0">

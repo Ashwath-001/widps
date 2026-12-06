@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { Shield, Eye, Ban, RotateCcw, Download, Search, Lock, Unlock } from 'lucide-react';
 import Card from '../components/common/Card';
 import Select from '../components/common/Select';
+import { ActionDialog } from '../components/common/ActionDialog';
 import { useToastContext } from '../hooks/useToastContext';
 import { useSession } from '../components/auth/SessionContext';
 
@@ -119,6 +120,12 @@ export default function ThreatIntel() {
   const [levelFilter, setLevelFilter] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [pendingAction, setPendingAction] = useState<{
+    mac: string;
+    action: 'whitelist' | 'blacklist' | 'reset';
+    ssid: string | null;
+  } | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
   const toast = useToastContext();
   const { session } = useSession() ?? {};
   const isAdmin = session?.role === 'admin';
@@ -194,17 +201,40 @@ export default function ThreatIntel() {
     }
   };
 
-  const adminAction = (mac: string, action: string) => {
-    const reason = prompt(`Reason for ${action}ing ${mac}:`);
-    if (reason === null) return;
+  const adminAction = (mac: string, action: 'whitelist' | 'blacklist' | 'reset', ssid: string | null = null) => {
+    setPendingAction({ mac, action, ssid });
+  };
 
-    fetch(`/api/intel/${mac.replace(/:/g, '-')}/${action}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason }),
-    })
-      .then((r) => { if (r.ok) toast.show(`${mac} ${action}ed`, 'success'); })
-      .catch(() => toast.show('Action failed', 'error'));
+  const submitAdminAction = async (reason: string) => {
+    if (!pendingAction) return;
+    const { mac, action } = pendingAction;
+    setActionBusy(true);
+    try {
+      const r = await fetch(`/api/intel/${mac.replace(/:/g, '-')}/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      });
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        toast.show(body?.error?.message || body?.error || 'Action failed', 'error');
+        return;
+      }
+      toast.show(
+        action === 'whitelist'
+          ? `${mac} marked Trusted`
+          : action === 'blacklist'
+          ? `${mac} added to Blacklist`
+          : `${mac} reputation reset`,
+        'success',
+      );
+      setPendingAction(null);
+      await refreshAll();
+    } catch {
+      toast.show('Action failed', 'error');
+    } finally {
+      setActionBusy(false);
+    }
   };
 
   const exportFeed = () => {
@@ -548,13 +578,13 @@ export default function ThreatIntel() {
                     {isAdmin ? (
                       <>
                         <button
-                          onClick={(e) => { e.stopPropagation(); adminAction(d.mac, 'whitelist'); }}
+                          onClick={(e) => { e.stopPropagation(); adminAction(d.mac, 'whitelist', d.ssid); }}
                           className="h-[26px] px-2.5 rounded text-[10px] font-medium border border-green-500/30 text-green-400 hover:bg-green-500/10 flex items-center gap-1 transition-colors"
                         >
                           <Eye size={10} /> Trust
                         </button>
                         <button
-                          onClick={(e) => { e.stopPropagation(); adminAction(d.mac, 'blacklist'); }}
+                          onClick={(e) => { e.stopPropagation(); adminAction(d.mac, 'blacklist', d.ssid); }}
                           className="h-[26px] px-2.5 rounded text-[10px] font-medium border border-red-500/30 text-red-400 hover:bg-red-500/10 flex items-center gap-1 transition-colors"
                         >
                           <Ban size={10} /> Blacklist
@@ -566,7 +596,7 @@ export default function ThreatIntel() {
                           <Lock size={10} /> Quarantine
                         </button>
                         <button
-                          onClick={(e) => { e.stopPropagation(); adminAction(d.mac, 'reset'); }}
+                          onClick={(e) => { e.stopPropagation(); adminAction(d.mac, 'reset', d.ssid); }}
                           className="h-[26px] px-2.5 rounded text-[10px] font-medium border border-[var(--color-border)] text-[var(--color-text-muted)] hover:bg-[var(--color-card)] flex items-center gap-1 transition-colors"
                         >
                           <RotateCcw size={10} /> Reset
@@ -597,6 +627,49 @@ export default function ThreatIntel() {
           </Card>
         )}
       </div>
+
+      <ActionDialog
+        open={pendingAction !== null}
+        title={
+          pendingAction?.action === 'whitelist'
+            ? `Trust Device ${pendingAction.mac}`
+            : pendingAction?.action === 'blacklist'
+            ? `Blacklist Device ${pendingAction.mac}`
+            : `Reset Reputation (${pendingAction?.mac ?? ''})`
+        }
+        description={
+          pendingAction?.action === 'whitelist'
+            ? `Mark ${pendingAction.ssid ? `${pendingAction.ssid} (${pendingAction.mac})` : pendingAction.mac} as trusted infrastructure so false-positive alerts are suppressed.`
+            : pendingAction?.action === 'blacklist'
+            ? `Add ${pendingAction?.mac ?? ''} to the active threat blacklist for automated blocking and alert correlation.`
+            : `Clear stored admin overrides and reset reputation history for ${pendingAction?.mac ?? ''}.`
+        }
+        confirmLabel={
+          pendingAction?.action === 'whitelist'
+            ? 'Mark Trusted'
+            : pendingAction?.action === 'blacklist'
+            ? 'Blacklist Device'
+            : 'Reset Score'
+        }
+        tone={
+          pendingAction?.action === 'whitelist'
+            ? 'success'
+            : pendingAction?.action === 'blacklist'
+            ? 'danger'
+            : 'default'
+        }
+        inputLabel="Audit Reason (optional)"
+        inputPlaceholder={
+          pendingAction?.action === 'whitelist'
+            ? 'e.g., Home fiber router'
+            : pendingAction?.action === 'blacklist'
+            ? 'e.g., Confirmed spoofed AP'
+            : 'e.g., False alert cleanup'
+        }
+        busy={actionBusy}
+        onCancel={() => setPendingAction(null)}
+        onConfirm={submitAdminAction}
+      />
     </div>
   );
 }
