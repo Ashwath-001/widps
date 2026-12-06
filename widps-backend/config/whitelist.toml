@@ -1,2 +1,9 @@
-known_aps = []
 trusted_infra = []
+
+[[known_aps]]
+ssid = "Airtel_Ja$_01"
+bssid = "60:BD:2C:C7:0A:D9"
+
+[[known_aps]]
+ssid = "Alvin s23ultra"
+bssid = "CE:83:88:D6:F9:EF"
