@@ -7,7 +7,7 @@ Type=simple
 User=widps
 Group=widps
 WorkingDirectory=/home/ashh/widps/widps-backend
-ExecStartPre=+/usr/sbin/airmon-ng start wlan1
+ExecStartPre=+-/usr/sbin/airmon-ng start wlan1
 ExecStart=/home/ashh/widps/widps-backend/target/release/widps
 Restart=always
 RestartSec=5
@@ -20,7 +20,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
-ReadWritePaths=/home/ashh/widps/widps-backend /home/ashh/widps/widps-backend/data /home/ashh/widps/widps-backend/config
+ReadWritePaths=/home/ashh/widps/widps-backend /home/ashh/widps/widps-backend/data /home/ashh/widps/widps-backend/config /home/ashh/widps/ml/output_mgmt
 
 # Environment (secrets such as WIDPS_HMAC_KEY live in /etc/widps/widps.env, mode 600)
 EnvironmentFile=/etc/widps/widps.env

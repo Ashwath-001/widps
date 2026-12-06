@@ -77,6 +77,7 @@ impl RogueApDetector {
         let mut lines = vec![fmt(&record)];
         let mut security_mismatch = false;
         let mut downgrade_detected = false;
+        let mut open_vs_encrypted = false;
         for (other_bssid, other) in bssid_map.iter() {
             if other_bssid == bssid {
                 continue;
@@ -89,13 +90,18 @@ impl RogueApDetector {
                 {
                     downgrade_detected = true;
                 }
+                if (other.security == "OPEN") != (record.security == "OPEN") {
+                    open_vs_encrypted = true;
+                }
             }
         }
 
-        let severity = if security_mismatch || known_ssid_untrusted {
+        let severity = if known_ssid_untrusted || downgrade_detected || open_vs_encrypted {
             Severity::Critical
+        } else if security_mismatch {
+            Severity::Medium
         } else {
-            Severity::High
+            Severity::Medium
         };
 
         let mut detail = lines.join("\n");

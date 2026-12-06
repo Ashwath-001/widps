@@ -273,8 +273,24 @@ export default function ThreatMap() {
         return;
       }
       await ackAlert(alertId);
-      setOverrideStatuses((prev) => ({ ...prev, [threat.id]: 'Ignored' }));
-      toast.show('Marked as false positive and acknowledged', 'success');
+      setOverrideStatuses((prev) => {
+        const next = { ...prev, [threat.id]: 'Ignored' as const };
+        if (threat.hasValidMac) {
+          for (const t of threats) {
+            if (t.attackerMac === threat.attackerMac && t.attackName === threat.attackName) {
+              next[t.id] = 'Ignored';
+            }
+          }
+        }
+        return next;
+      });
+      toast.show(
+        threat.hasValidMac
+          ? `Ignored ${threat.attackerMac} for 30m and cleared matching active alerts`
+          : 'Marked as false positive and acknowledged',
+        'success',
+      );
+      await refreshSecurityState();
     } finally {
       setBusyId(null);
     }

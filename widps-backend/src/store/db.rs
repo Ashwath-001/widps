@@ -466,6 +466,35 @@ impl Database {
         ).map(|n| n == 1).unwrap_or(false)
     }
 
+    /// Acknowledges open duplicate alerts sharing the same `(bssid, title)` when marked false positive / benign.
+    pub fn ack_matching_false_positives(
+        &self,
+        bssid: &str,
+        title: &str,
+        verdict: &str,
+        label: Option<&str>,
+        actor: &str,
+    ) -> usize {
+        let ts = now_ts();
+        self.conn
+            .execute(
+                "UPDATE alerts \
+                 SET acknowledged = 1, \
+                     ack_by = COALESCE(ack_by, ?3), \
+                     ack_at = COALESCE(ack_at, ?4), \
+                     verdict = COALESCE(verdict, ?5), \
+                     verdict_label = COALESCE(verdict_label, ?6), \
+                     verdict_by = COALESCE(verdict_by, ?3), \
+                     verdict_at = COALESCE(verdict_at, ?4) \
+                 WHERE archived = 0 \
+                   AND UPPER(COALESCE(bssid, '')) = UPPER(?1) \
+                   AND title = ?2 \
+                   AND (acknowledged = 0 OR verdict IS NULL)",
+                params![bssid, title, actor, ts, verdict, label],
+            )
+            .unwrap_or(0)
+    }
+
     /// Newest first; `before_id` pages backwards.
     pub fn list_alerts(&self, q: &AlertQuery) -> Vec<AlertV1> {
         let mut sql = format!("SELECT {} FROM alerts WHERE 1 = 1", ALERT_V1_COLS);

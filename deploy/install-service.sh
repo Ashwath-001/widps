@@ -19,19 +19,19 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
-# Update paths in service file to match current user/location
 echo "[1/4] Configuring service for user '$USER' at '$PROJECT_DIR'..."
-sed -i "s|/home/ashh/widps|$PROJECT_DIR|g" "$SERVICE_FILE"
+sed "s|/home/ashh/widps|$PROJECT_DIR|g" "$SERVICE_FILE" > /etc/systemd/system/widps.service
 
-# Copy service file
-echo "[2/4] Installing systemd service..."
-cp "$SERVICE_FILE" /etc/systemd/system/widps.service
+echo "[2/4] Systemd unit installed at /etc/systemd/system/widps.service"
 
 # Create unprivileged service account and data directories
 echo "[3/4] Creating unprivileged 'widps' user and data directories..."
 id -u widps >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin -d "$PROJECT_DIR/widps-backend" widps
 mkdir -p "$PROJECT_DIR/widps-backend/data/logs" "$PROJECT_DIR/widps-backend/data/honeypot_forensics" "$PROJECT_DIR/widps-backend/data/archive"
-chown -R widps:widps "$PROJECT_DIR/widps-backend/data" "$PROJECT_DIR/widps-backend/config"
+chmod o+x "$(dirname "$PROJECT_DIR")" "$PROJECT_DIR"
+chmod -R a+rX "$PROJECT_DIR/ml"
+chmod a+rx "$PROJECT_DIR/widps-backend/target" "$PROJECT_DIR/widps-backend/target/release" 2>/dev/null || true
+chown -R widps:widps "$PROJECT_DIR/widps-backend/data" "$PROJECT_DIR/widps-backend/config" "$PROJECT_DIR/ml/output_mgmt"
 chown widps:widps "$PROJECT_DIR/widps-backend"
 
 # Enable and start

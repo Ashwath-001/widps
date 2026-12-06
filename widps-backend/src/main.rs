@@ -681,10 +681,10 @@ fn main() {
                     }
                     if is_rogue {
                         threat_scorer.lock().unwrap().add_evidence(
-                            &parsed.bssid, Some(&ssid), "rogue_ap", 35.0,
-                            "Rogue AP / Evil Twin rule triggered on campus/existing SSID",
+                            &parsed.bssid, Some(&ssid), "rogue_ap", 22.0,
+                            "Rogue AP / Evil Twin rule triggered on shared/existing SSID",
                         );
-                        threat_intel.lock().unwrap().report_detection(&parsed.bssid, "rogue_ap", "Critical");
+                        threat_intel.lock().unwrap().report_detection(&parsed.bssid, "rogue_ap", "High");
                         maybe_auto_quarantine(&parsed.bssid, "rogue_ap", &format!("Rogue AP / Evil Twin rule triggered on {}", ssid), &threat_scorer, &proc_containment);
                         if let Ok(guard) = honeypot::SHARED_MONITOR.lock() {
                             if let Some(ref hm) = *guard {
@@ -700,7 +700,7 @@ fn main() {
                                 &mismatch.bssid,
                                 Some(&ssid),
                                 "fingerprint",
-                                30.0,
+                                20.0,
                                 &format!("Device fingerprint changed (hash {:x} → {:x}) — possible hardware swap or Evil Twin", mismatch.old_hash, mismatch.new_hash),
                             );
                             mark_ap_threat(&ap_store, &mismatch.bssid, "Suspicious");

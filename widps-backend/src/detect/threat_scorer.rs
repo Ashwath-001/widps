@@ -10,6 +10,8 @@ const MAX_SCORE: f32 = 100.0;
 const DECAY_RATE_PER_SEC: f32 = 0.5;
 const PRUNE_BELOW: f32 = 2.0;
 const PRUNE_INTERVAL: Duration = Duration::from_secs(30);
+const COMPOSITE_ALERT_COOLDOWN: Duration = Duration::from_secs(60);
+const RSSI_SPOOF_COOLDOWN: Duration = Duration::from_secs(30);
 
 
 const CORRELATION_WINDOW_SEC: f32 = 10.0;
@@ -56,9 +58,9 @@ fn source_weight_multiplier(source: &str) -> f32 {
         "deauth_detector" => 1.4,        // direct attack indicator
         "eapol_detector" => 1.9,         // KRACK / PMKID 4-way handshake attack
         "rssi_spoof" => 1.5,             // sudden physical RSSI jump on same BSSID
-        "rogue_ap" => 1.6,               // dangerous
-        "karma_detector" => 1.3,         // active attack
-        "fingerprint" => 2.0,            // hardware-level evidence
+        "rogue_ap" => 1.4,
+        "karma_detector" => 1.3,
+        "fingerprint" => 1.3,
         "auth_flood" => 1.2,             // DoS attempt
         "sequence_anomaly" => 1.5,       // MAC spoofing indicator
         "beacon_flood" => 1.1,           // noisy but less targeted
@@ -121,6 +123,9 @@ struct InternalProfile {
     last_update: Instant,
     last_decay: Instant,
     alert_count: u32,
+    last_alert: Option<Instant>,
+    last_alert_severity: Option<Severity>,
+    last_rssi_alert: Option<Instant>,
     first_seen_str: String,
     // Correlation tracking
     recent_sources: Vec<(String, Instant)>,
@@ -157,6 +162,7 @@ impl InternalProfile {
 // ThreatScorer
 pub struct ThreatScorer {
     profiles: HashMap<String, InternalProfile>,
+    suppressed_until: HashMap<String, Instant>,
     last_prune: Instant,
 }
 
@@ -164,8 +170,24 @@ impl ThreatScorer {
     pub fn new() -> Self {
         Self {
             profiles: HashMap::new(),
+            suppressed_until: HashMap::new(),
             last_prune: Instant::now(),
         }
+    }
+
+    fn is_suppressed(&self, bssid: &str, now: Instant) -> bool {
+        self.suppressed_until.get(bssid).is_some_and(|&until| now < until)
+    }
+
+    /// Suppresses and clears threat scoring for a BSSID temporarily (e.g., on analyst Ignore verdict).
+    pub fn suppress_device(&mut self, bssid: &str, duration: Duration) {
+        self.profiles.remove(bssid);
+        self.suppressed_until.insert(bssid.to_string(), Instant::now() + duration);
+    }
+
+    /// Removes any active suppression for a BSSID (e.g., if flipped to true_positive).
+    pub fn unsuppress_device(&mut self, bssid: &str) {
+        self.suppressed_until.remove(bssid);
     }
 
     pub fn add_evidence(
@@ -177,6 +199,9 @@ impl ThreatScorer {
         description: &str,
     ) {
         let now = Instant::now();
+        if self.is_suppressed(bssid, now) {
+            return;
+        }
         let now_str = chrono::Local::now().format("%H:%M:%S").to_string();
 
         let profile = self.profiles.entry(bssid.to_string()).or_insert_with(|| InternalProfile {
@@ -188,6 +213,9 @@ impl ThreatScorer {
             last_update: now,
             last_decay: now,
             alert_count: 0,
+            last_alert: None,
+            last_alert_severity: None,
+            last_rssi_alert: None,
             first_seen_str: now_str.clone(),
             recent_sources: Vec::new(),
             rssi_baseline: None,
@@ -237,7 +265,6 @@ impl ThreatScorer {
             profile.evidence.remove(0);
         }
 
-        // Fire alert if threshold crossed
         if profile.score >= ALERT_THRESHOLD {
             let severity = if profile.score >= CRITICAL_THRESHOLD {
                 Severity::Critical
@@ -245,10 +272,19 @@ impl ThreatScorer {
                 Severity::High
             };
 
-            profile.alert_count += 1;
+            let escalated = matches!(
+                (&profile.last_alert_severity, &severity),
+                (Some(Severity::High), Severity::Critical)
+            );
+            let cooldown_ok = profile
+                .last_alert
+                .is_none_or(|t| now.duration_since(t) >= COMPOSITE_ALERT_COOLDOWN);
 
-            // Rate-limit alert output: first 3, then every 5th
-            if profile.alert_count <= 3 || profile.alert_count % 5 == 0 {
+            if cooldown_ok || escalated {
+                profile.alert_count += 1;
+                profile.last_alert = Some(now);
+                profile.last_alert_severity = Some(severity.clone());
+
                 let ssid_str = profile.ssid.as_deref().unwrap_or("<unknown>");
                 let cvss = CvssSeverity::from_score(profile.score);
                 let distinct = profile.distinct_recent_sources(now, CORRELATION_WINDOW_SEC);
@@ -271,7 +307,7 @@ impl ThreatScorer {
                     String::new()
                 };
 
-                alert::fire_from("threat_scorer", Some(&*bssid), 
+                alert::fire_from("threat_scorer", Some(&*bssid),
                     severity,
                     "Composite Threat Score Exceeded",
                     &format!(
@@ -327,6 +363,7 @@ impl ThreatScorer {
     /// Remove all tracked devices from threat scoring (e.g., on full capture reset).
     pub fn clear(&mut self) {
         self.profiles.clear();
+        self.suppressed_until.clear();
     }
 
     /// Remove a device from threat tracking (e.g., when whitelisted).
@@ -334,12 +371,15 @@ impl ThreatScorer {
         self.profiles.remove(bssid);
     }
 
-    /// Detects sudden RSSI spoofing jumps (>= 22 dBm within <= 2s after >= 3 baseline samples).
+    /// Detects sudden RSSI spoofing jumps (>= 26 dBm within <= 2s after >= 3 strong baseline samples).
     pub fn observe_rssi(&mut self, bssid: &str, ssid: Option<&str>, rssi: i8, is_trusted_infra: bool) {
-        if is_trusted_infra || rssi >= 0 || rssi < -110 {
+        if is_trusted_infra || rssi >= 0 || rssi < -82 {
             return;
         }
         let now = Instant::now();
+        if self.is_suppressed(bssid, now) {
+            return;
+        }
         let mut jump_msg: Option<String> = None;
         {
             if !self.profiles.contains_key(bssid) && self.profiles.len() >= 4096 {
@@ -355,6 +395,9 @@ impl ThreatScorer {
                 last_update: now,
                 last_decay: now,
                 alert_count: 0,
+                last_alert: None,
+                last_alert_severity: None,
+                last_rssi_alert: None,
                 first_seen_str: now_str,
                 recent_sources: Vec::new(),
                 rssi_baseline: None,
@@ -371,16 +414,22 @@ impl ThreatScorer {
                     let diff = (rssi as f32 - ema).abs();
                     if dt > 10.0 {
                         profile.rssi_baseline = Some((rssi as f32, now, 1));
-                    } else if samples >= 3 && dt <= 2.0 && diff >= 22.0 {
+                    } else if samples >= 3 && dt <= 2.0 && diff >= 26.0 {
                         profile.rssi_baseline = Some((
                             ema * 0.9 + (rssi as f32) * 0.1,
                             now,
                             samples.saturating_add(1),
                         ));
-                        jump_msg = Some(format!(
-                            "Sudden RSSI spoofing jump of {:.0} dBm ({:.0} -> {} dBm in {:.2}s)",
-                            diff, ema, rssi, dt
-                        ));
+                        let ready = profile
+                            .last_rssi_alert
+                            .is_none_or(|t| now.duration_since(t) >= RSSI_SPOOF_COOLDOWN);
+                        if ready {
+                            profile.last_rssi_alert = Some(now);
+                            jump_msg = Some(format!(
+                                "Sudden RSSI spoofing jump of {:.0} dBm ({:.0} -> {} dBm in {:.2}s)",
+                                diff, ema, rssi, dt
+                            ));
+                        }
                     } else {
                         let next_ema = ema * 0.75 + (rssi as f32) * 0.25;
                         profile.rssi_baseline = Some((next_ema, now, samples.saturating_add(1)));
@@ -434,6 +483,7 @@ impl ThreatScorer {
     }
 
     fn prune(&mut self, now: Instant) {
+        self.suppressed_until.retain(|_, until| *until > now);
         self.profiles.retain(|_, p| {
             let elapsed = now.duration_since(p.last_update).as_secs_f32();
             let decayed_score = p.score - (elapsed * DECAY_RATE_PER_SEC);
@@ -474,5 +524,38 @@ mod tests {
             scorer.observe_rssi(trusted, Some("CampusAP"), rssi, true);
         }
         assert_eq!(scorer.get_score(trusted), 0.0);
+    }
+
+    #[test]
+    fn composite_alert_count_is_rate_limited_per_bssid() {
+        let mut scorer = ThreatScorer::new();
+        for _ in 0..10 {
+            scorer.add_evidence("11:22:33:44:55:66", Some("TestAP"), "beacon_flood", 25.0, "burst");
+        }
+        let profiles = scorer.get_all_profiles();
+        assert_eq!(profiles.len(), 1);
+        assert!(profiles[0].alert_count <= 2, "expected rate-limited alert count, got {}", profiles[0].alert_count);
+    }
+
+    #[test]
+    fn ignored_device_is_suppressed_and_cleared() {
+        let mut scorer = ThreatScorer::new();
+        let bssid = "60:BD:2C:C7:0A:D9";
+        scorer.add_evidence(bssid, Some("NeighborAP"), "rogue_ap", 25.0, "test");
+        assert!(scorer.get_score(bssid) > 0.0);
+
+        scorer.suppress_device(bssid, Duration::from_secs(600));
+        assert_eq!(scorer.get_score(bssid), 0.0);
+
+        // Suppressed device ignores new evidence and RSSI jumps.
+        scorer.add_evidence(bssid, Some("NeighborAP"), "rogue_ap", 50.0, "repeat");
+        for rssi in [-50, -50, -50, -20] {
+            scorer.observe_rssi(bssid, Some("NeighborAP"), rssi, false);
+        }
+        assert_eq!(scorer.get_score(bssid), 0.0);
+
+        scorer.unsuppress_device(bssid);
+        scorer.add_evidence(bssid, Some("NeighborAP"), "rogue_ap", 25.0, "re-enabled");
+        assert!(scorer.get_score(bssid) > 0.0);
     }
 }

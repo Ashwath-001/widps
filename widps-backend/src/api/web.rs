@@ -580,16 +580,61 @@ async fn v1_verdict(State(st): State<AppState>, Path(id): Path<String>, req: Req
         }
     }
     let actor = a.actor.clone();
+    let verdict_for_db = verdict.clone();
     let result = db_call(&st, move |db| {
-        if !db.set_verdict(id, &verdict, label.as_deref(), &actor) {
+        if !db.set_verdict(id, &verdict_for_db, label.as_deref(), &actor) {
             return None;
         }
-        db.record_audit(&actor, "alert_verdict", &id.to_string(), &format!("{} {}", verdict, label.as_deref().unwrap_or("")).trim().to_string());
-        db.get_alert(id)
+        let alert = db.get_alert(id)?;
+        let suppressed_duplicates = if matches!(verdict_for_db.as_str(), "false_positive" | "benign") {
+            match alert.bssid.as_deref().map(str::trim).filter(|b| !b.is_empty() && !b.eq_ignore_ascii_case("FF:FF:FF:FF:FF:FF")) {
+                Some(bssid) => db.ack_matching_false_positives(bssid, &alert.title, &verdict_for_db, label.as_deref(), &actor),
+                None => 0,
+            }
+        } else {
+            0
+        };
+        db.record_audit(
+            &actor,
+            "alert_verdict",
+            &id.to_string(),
+            &format!("{} {} (cleared={})", verdict_for_db, label.as_deref().unwrap_or(""), suppressed_duplicates).trim().to_string(),
+        );
+        Some((alert, suppressed_duplicates))
     })
     .await;
     match result {
-        Ok(Some(alert)) => json_ok(StatusCode::OK, serde_json::json!({ "status": "recorded", "alert": alert }).to_string()),
+        Ok(Some((alert, suppressed_duplicates))) => {
+            if let Some(bssid) = alert.bssid.as_deref().map(str::trim).filter(|b| !b.is_empty() && !b.eq_ignore_ascii_case("FF:FF:FF:FF:FF:FF")) {
+                if matches!(verdict.as_str(), "false_positive" | "benign") {
+                    st.ctx
+                        .threat_scorer
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .suppress_device(bssid, std::time::Duration::from_secs(1800));
+                    if !st.ctx.containment.active_mac_set().contains(&bssid.to_uppercase()) {
+                        if let Some(ap) = st.ctx.ap_store.lock().unwrap_or_else(|e| e.into_inner()).get_mut(bssid) {
+                            ap.status = "Normal".to_string();
+                        }
+                    }
+                } else {
+                    st.ctx
+                        .threat_scorer
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .unsuppress_device(bssid);
+                }
+            }
+            json_ok(
+                StatusCode::OK,
+                serde_json::json!({
+                    "status": "recorded",
+                    "suppressed_duplicates": suppressed_duplicates,
+                    "alert": alert
+                })
+                .to_string(),
+            )
+        }
         Ok(None) => a.ctx.err(ApiError::not_found("alert not found")),
         Err(e) => a.ctx.err(e),
     }
@@ -1210,6 +1255,47 @@ mod tests {
         }
         let (_, log) = json_of(&st, authed("GET", "/api/v1/audit/log?limit=5", &a).body(Body::empty()).unwrap()).await;
         assert!(log["items"].as_array().unwrap().iter().any(|e| e["action"] == "alert_verdict"));
+    }
+
+    #[tokio::test]
+    async fn v1_verdict_false_positive_suppresses_duplicates_and_scorer() {
+        let st = state();
+        let mut ids = Vec::new();
+        {
+            let db = st.ctx.database.lock().unwrap();
+            for _ in 0..3 {
+                ids.push(
+                    db.insert_alert(
+                        "2026-12-06 12:00:00",
+                        "Critical",
+                        "Composite Threat Score Exceeded",
+                        "test",
+                        Some("60:BD:2C:C7:0A:D9"),
+                        "threat_scorer",
+                    )
+                    .unwrap()
+                    .id,
+                );
+            }
+        }
+        st.ctx.threat_scorer.lock().unwrap().add_evidence("60:BD:2C:C7:0A:D9", Some("Test"), "rogue_ap", 25.0, "test");
+        assert!(st.ctx.threat_scorer.lock().unwrap().get_score("60:BD:2C:C7:0A:D9") > 0.0);
+
+        let a = login_as(&st, "admin").await;
+        let (s, body) = json_of(&st, write(&format!("/api/v1/alerts/{}/verdict", ids[0]), &a, r#"{"verdict":"false_positive"}"#)).await;
+        assert_eq!(s, StatusCode::OK, "{}", body);
+        assert_eq!(body["suppressed_duplicates"], 3);
+        assert_eq!(st.ctx.threat_scorer.lock().unwrap().get_score("60:BD:2C:C7:0A:D9"), 0.0);
+
+        // Further evidence stays suppressed until snooze expires or verdict changes.
+        st.ctx.threat_scorer.lock().unwrap().add_evidence("60:BD:2C:C7:0A:D9", Some("Test"), "rogue_ap", 50.0, "repeat");
+        assert_eq!(st.ctx.threat_scorer.lock().unwrap().get_score("60:BD:2C:C7:0A:D9"), 0.0);
+
+        let (_, list) = json_of(&st, authed("GET", "/api/v1/alerts", &a).body(Body::empty()).unwrap()).await;
+        for item in list["items"].as_array().unwrap() {
+            assert_eq!(item["acknowledged"], true);
+            assert_eq!(item["verdict"], "false_positive");
+        }
     }
 
     #[tokio::test]
