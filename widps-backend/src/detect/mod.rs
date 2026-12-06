@@ -6,6 +6,7 @@ pub mod behavioral_profiler;
 pub mod client_tracker;
 pub mod threat_intel;
 pub mod honeypot;
+pub mod recon;
 pub mod passive_block;
 pub mod containment;
 pub mod whitelist;

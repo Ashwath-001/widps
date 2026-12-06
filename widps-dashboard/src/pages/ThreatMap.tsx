@@ -12,12 +12,23 @@ import {
   ShieldCheck,
   X,
   ExternalLink,
+  Radar,
+  Radio,
+  CheckCircle2,
 } from 'lucide-react';
 import Card from '../components/common/Card';
 import StatusBadge from '../components/common/StatusBadge';
+import ReconForensicsPanel from '../components/common/ReconForensicsPanel';
 import { useLiveAlerts, useScannedNetworks } from '../hooks/useLiveData';
 import { useToastContext } from '../hooks/useToastContext';
 import { ackAlert, setVerdict } from '../lib/alertsApi';
+import {
+  fetchReconDossiers,
+  isolateToObservationBay,
+  pinChannelRecon,
+  resolveReconVerdict,
+  type ApReconSnapshot,
+} from '../lib/reconApi';
 import { useSession } from '../components/auth/SessionContext';
 import { useHashRoute } from '../hooks/useHashRoute';
 import type { AlertItem, ThreatEvent } from '../types';
@@ -104,12 +115,18 @@ export default function ThreatMap() {
   const [search, setSearch] = useState('');
   const [severityFilter, setSeverityFilter] = useState<string>('all');
   const [showHistory, setShowHistory] = useState(false);
+  const [activeTab, setActiveTab] = useState<'threats' | 'recon'>('threats');
+  const [showPassiveDossiers, setShowPassiveDossiers] = useState(false);
+  const [reconItems, setReconItems] = useState<ApReconSnapshot[]>([]);
+  const [reconByBssid, setReconByBssid] = useState<Record<string, ApReconSnapshot>>({});
+  const [reconBusyBssid, setReconBusyBssid] = useState<string | null>(null);
 
   const refreshSecurityState = useCallback(async () => {
     try {
-      const [cRes, tRes] = await Promise.all([
+      const [cRes, tRes, rRes] = await Promise.all([
         fetch('/api/containment', { signal: AbortSignal.timeout(4000) }),
         fetch('/api/threats', { signal: AbortSignal.timeout(4000) }),
+        fetchReconDossiers().catch(() => null),
       ]);
       if (cRes.ok) {
         const cData = (await cRes.json()) as ContainmentSnapshot;
@@ -127,6 +144,12 @@ export default function ThreatMap() {
           for (const p of tList) map[p.bssid.toUpperCase()] = p;
           setProfiles(map);
         }
+      }
+      if (rRes && Array.isArray(rRes.items)) {
+        setReconItems(rRes.items);
+        const rMap: Record<string, ApReconSnapshot> = {};
+        for (const item of rRes.items) rMap[item.bssid.toUpperCase()] = item;
+        setReconByBssid(rMap);
       }
     } catch {
       /* Next poll cycle recovers transient network glitches */
@@ -377,6 +400,91 @@ export default function ThreatMap() {
 
   const inspectedProfile = inspectedThreat?.hasValidMac ? profiles[inspectedThreat.attackerMac] : undefined;
   const inspectedQuarantine = inspectedThreat?.hasValidMac ? quarantinedMacs[inspectedThreat.attackerMac] : undefined;
+  const inspectedDossier = inspectedThreat?.hasValidMac ? reconByBssid[inspectedThreat.attackerMac] : undefined;
+
+  const observingReconCount = useMemo(
+    () => reconItems.filter((r) => r.state === 'observing').length,
+    [reconItems],
+  );
+
+  const visibleReconItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return reconItems.filter((item) => {
+      if (!showPassiveDossiers && item.state === 'passive') return false;
+      if (!q) return true;
+      return (
+        item.bssid.toLowerCase().includes(q) ||
+        item.ssid.toLowerCase().includes(q) ||
+        item.vendor.toLowerCase().includes(q) ||
+        item.activitySummary.toLowerCase().includes(q)
+      );
+    });
+  }, [reconItems, showPassiveDossiers, search]);
+
+  const isolateThreatToBay = async (threat: EnrichedThreat) => {
+    if (!threat.hasValidMac) {
+      toast.show('No actionable BSSID/MAC resolved on this alert to isolate', 'warning');
+      return;
+    }
+    setBusyId(threat.id);
+    try {
+      const res = await isolateToObservationBay(
+        threat.attackerMac,
+        threat.ssid !== '(Observed Network)' ? threat.ssid : undefined,
+        `SOC isolated from "${threat.attackName}" for live L2 behavior recon`,
+      );
+      setOverrideStatuses((prev) => {
+        const next = { ...prev };
+        for (const t of threats) {
+          if (t.attackerMac === threat.attackerMac) next[t.id] = 'Investigating';
+        }
+        return next;
+      });
+      toast.show(
+        `Moved ${threat.attackerMac} to Observation Bay (${res.clearedAlerts} alert(s) cleared for recon)`,
+        'info',
+      );
+      setActiveTab('recon');
+      await refreshSecurityState();
+    } catch (err) {
+      toast.show(err instanceof Error ? err.message : 'Isolation failed', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handlePinChannel = async (bssid: string, channel?: number) => {
+    setReconBusyBssid(bssid);
+    try {
+      const out = await pinChannelRecon(bssid, channel);
+      toast.show(`Monitor radio pinned to CH ${out.channel} for 4s recon dwell`, 'info');
+      await refreshSecurityState();
+    } catch (err) {
+      toast.show(err instanceof Error ? err.message : 'Channel pin failed', 'error');
+    } finally {
+      setReconBusyBssid(null);
+    }
+  };
+
+  const handleReconVerdict = async (bssid: string, action: 'clear' | 'promote') => {
+    setReconBusyBssid(bssid);
+    try {
+      await resolveReconVerdict(
+        bssid,
+        action,
+        action === 'clear' ? 'Cleared as benign after L2 observation' : 'Confirmed threat via L2 recon forensics',
+      );
+      toast.show(
+        action === 'clear' ? `Cleared ${bssid} as benign` : `Confirmed ${bssid} as Verified Threat`,
+        action === 'clear' ? 'success' : 'warning',
+      );
+      await refreshSecurityState();
+    } catch (err) {
+      toast.show(err instanceof Error ? err.message : 'Recon verdict failed', 'error');
+    } finally {
+      setReconBusyBssid(null);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -384,7 +492,9 @@ export default function ThreatMap() {
         <div>
           <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="text-xl font-semibold">
-              Active Threats{filteredThreats.length > 0 ? ` (${filteredThreats.length})` : ''}
+              {activeTab === 'threats'
+                ? `Active Threats${filteredThreats.length > 0 ? ` (${filteredThreats.length})` : ''}`
+                : `Observation & Recon Bay (${observingReconCount})`}
             </h1>
             <span
               className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${
@@ -397,44 +507,168 @@ export default function ThreatMap() {
             </span>
           </div>
           <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-            Review suspicious Wi-Fi activity, inspect device evidence, and isolate threats.
+            {activeTab === 'threats'
+              ? 'Review suspicious Wi-Fi activity, isolate uncertain APs for passive L2 forensics, or quarantine verified attacks.'
+              : 'Isolated AP watchbay: inspect real-time TSF uptime, PMF policy, deauth reasons, EAPOL exchanges, CSA/NAV injections, and LAN ARP correlation.'}
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="flex items-center gap-2 h-[30px] px-2.5 rounded-lg bg-[var(--color-card)] border border-[var(--color-border)] w-full sm:w-48">
+          <div className="inline-flex rounded-lg border border-[var(--color-border)] bg-[var(--color-card)] p-0.5">
+            <button
+              type="button"
+              onClick={() => setActiveTab('threats')}
+              className={`h-[26px] px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                activeTab === 'threats'
+                  ? 'bg-[var(--color-accent-blue)] text-white'
+                  : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text)]'
+              }`}
+            >
+              Threats ({openThreatCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('recon')}
+              className={`h-[26px] px-2.5 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer ${
+                activeTab === 'recon'
+                  ? 'bg-amber-500/85 text-black font-semibold'
+                  : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text)]'
+              }`}
+            >
+              <Radar size={12} /> Recon Bay ({observingReconCount})
+            </button>
+          </div>
+          <div className="flex items-center gap-2 h-[30px] px-2.5 rounded-lg bg-[var(--color-card)] border border-[var(--color-border)] w-full sm:w-44">
             <Crosshair size={12} className="text-[var(--color-text-muted)] shrink-0" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search BSSID, attack..."
+              placeholder="Search BSSID, SSID..."
               className="bg-transparent text-xs outline-none w-full placeholder:text-[var(--color-text-muted)]"
             />
           </div>
-          <select
-            value={severityFilter}
-            onChange={(e) => setSeverityFilter(e.target.value)}
-            className="h-[30px] px-2 rounded-lg text-xs bg-[var(--color-card)] border border-[var(--color-border)] text-[var(--color-text-secondary)]"
-          >
-            <option value="all">All Severity</option>
-            <option value="Critical">Critical</option>
-            <option value="High">High</option>
-            <option value="Medium">Medium</option>
-          </select>
-          <button
-            type="button"
-            onClick={() => setShowHistory((v) => !v)}
-            className={`h-[30px] px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-              showHistory
-                ? 'bg-sky-500/15 border-sky-400/45 text-sky-300'
-                : 'bg-[var(--color-card)] border-[var(--color-border)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)]'
-            }`}
-          >
-            {showHistory ? `Showing All (${threats.length})` : `Active Only (${openThreatCount})`}
-          </button>
+          {activeTab === 'threats' ? (
+            <>
+              <select
+                value={severityFilter}
+                onChange={(e) => setSeverityFilter(e.target.value)}
+                className="h-[30px] px-2 rounded-lg text-xs bg-[var(--color-card)] border border-[var(--color-border)] text-[var(--color-text-secondary)]"
+              >
+                <option value="all">All Severity</option>
+                <option value="Critical">Critical</option>
+                <option value="High">High</option>
+                <option value="Medium">Medium</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setShowHistory((v) => !v)}
+                className={`h-[30px] px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                  showHistory
+                    ? 'bg-sky-500/15 border-sky-400/45 text-sky-300'
+                    : 'bg-[var(--color-card)] border-[var(--color-border)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)]'
+                }`}
+              >
+                {showHistory ? `Showing All (${threats.length})` : `Active Only (${openThreatCount})`}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowPassiveDossiers((v) => !v)}
+              className={`h-[30px] px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                showPassiveDossiers
+                  ? 'bg-sky-500/15 border-sky-400/45 text-sky-300'
+                  : 'bg-[var(--color-card)] border-[var(--color-border)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)]'
+              }`}
+            >
+              {showPassiveDossiers ? `Showing All APs (${reconItems.length})` : `Isolated / Flagged Only`}
+            </button>
+          )}
         </div>
       </div>
 
-      {filteredThreats.length === 0 ? (
+      {activeTab === 'recon' ? (
+        visibleReconItems.length === 0 ? (
+          <Card className="p-12 text-center" hover={false}>
+            <Radar size={36} className="mx-auto text-amber-400 mb-3 opacity-80" />
+            <h3 className="text-base font-semibold">Observation &amp; Recon Bay Empty</h3>
+            <p className="text-xs text-[var(--color-text-muted)] max-w-md mx-auto mt-1 leading-relaxed">
+              Click <strong>Isolate &amp; Recon</strong> on any Active Threat or Wi-Fi Network AP to silence speculative scoring and observe its real 802.11 L2 behavior (TSF, PMF, deauths, EAPOL, CSA/NAV, LAN ARP).
+            </p>
+            {reconItems.length > 0 && !showPassiveDossiers && (
+              <button
+                type="button"
+                onClick={() => setShowPassiveDossiers(true)}
+                className="mt-4 h-8 px-3.5 rounded-lg text-xs font-medium border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] cursor-pointer"
+              >
+                Inspect {reconItems.length} Passively Tracked AP Dossier(s)
+              </button>
+            )}
+          </Card>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {visibleReconItems.map((d) => {
+              const busy = reconBusyBssid === d.bssid;
+              const stateBadge =
+                d.state === 'observing'
+                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                  : d.state === 'verified_threat'
+                    ? 'bg-red-500/15 text-red-300 border-red-500/35'
+                    : d.state === 'cleared'
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                      : 'bg-slate-500/15 text-slate-300 border-slate-500/30';
+              return (
+                <Card key={d.bssid} className="p-5 border-[var(--color-border)]" delay={0}>
+                  <div className="flex items-start justify-between gap-3 mb-3">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-sm font-semibold">{d.ssid || '<Hidden SSID>'}</h3>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase border ${stateBadge}`}>
+                          {d.state.replace('_', ' ')}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[var(--color-text-muted)] data-mono mt-1">
+                        {d.bssid} · {d.vendor || 'Unknown'} · CH {d.channel || '—'} · {d.rssi} dBm · {d.lastSeenSecsAgo}s ago
+                      </p>
+                      {d.note && (
+                        <p className="text-[11px] text-amber-300/90 mt-1">{d.note}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <ReconForensicsPanel dossier={d} />
+
+                  {isAdmin && (
+                    <div className="flex items-center gap-2 pt-3 mt-3 border-t border-[var(--color-border-soft)] flex-wrap">
+                      <ActionButton
+                        icon={Radio}
+                        label={d.pinnedUntilMs > Date.now() ? 'Pinned (4s)...' : `Pin CH ${d.channel || '?'} (4s)`}
+                        onClick={() => handlePinChannel(d.bssid, d.channel)}
+                        active={d.pinnedUntilMs > Date.now()}
+                        disabled={busy || d.channel <= 0}
+                      />
+                      <ActionButton
+                        icon={CheckCircle2}
+                        label="Clear (Benign)"
+                        onClick={() => handleReconVerdict(d.bssid, 'clear')}
+                        active={d.state === 'cleared'}
+                        disabled={busy}
+                      />
+                      <ActionButton
+                        icon={ShieldAlert}
+                        label="Confirm Threat"
+                        onClick={() => handleReconVerdict(d.bssid, 'promote')}
+                        danger
+                        active={d.state === 'verified_threat'}
+                        disabled={busy}
+                      />
+                    </div>
+                  )}
+                </Card>
+              );
+            })}
+          </div>
+        )
+      ) : filteredThreats.length === 0 ? (
         <Card className="p-12 text-center" hover={false}>
           <ShieldCheck size={36} className="mx-auto text-[var(--color-accent-green)] mb-3 opacity-80" />
           <h3 className="text-base font-semibold">No Active Threats</h3>
@@ -532,6 +766,15 @@ export default function ThreatMap() {
                 </div>
               )}
 
+              {inspectedDossier && (
+                <div className="mb-3 pt-2 border-t border-[var(--color-border-soft)]">
+                  <div className="text-[11px] font-medium text-[var(--color-text-secondary)] uppercase mb-2">
+                    Live L2 Behavioral Forensics
+                  </div>
+                  <ReconForensicsPanel dossier={inspectedDossier} />
+                </div>
+              )}
+
               <div className="flex items-center gap-2 flex-wrap text-xs">
                 <button
                   type="button"
@@ -607,6 +850,13 @@ export default function ThreatMap() {
                         onClick={() => investigateThreat(t)}
                         active={selectedId === t.id || t.status === 'Investigating'}
                         disabled={isBusy}
+                      />
+                      <ActionButton
+                        icon={Radar}
+                        label="Isolate & Recon"
+                        onClick={() => isolateThreatToBay(t)}
+                        active={Boolean(reconByBssid[t.attackerMac]?.state === 'observing')}
+                        disabled={isBusy || !t.hasValidMac}
                       />
                       <ActionButton
                         icon={ShieldCheck}

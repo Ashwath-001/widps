@@ -495,6 +495,26 @@ impl Database {
             .unwrap_or(0)
     }
 
+    /// Acknowledges all open alerts for a given BSSID (used when isolating into Observation Bay or clearing).
+    pub fn ack_all_for_bssid(&self, bssid: &str, verdict: Option<&str>, actor: &str) -> usize {
+        let ts = now_ts();
+        self.conn
+            .execute(
+                "UPDATE alerts \
+                 SET acknowledged = 1, \
+                     ack_by = COALESCE(ack_by, ?2), \
+                     ack_at = COALESCE(ack_at, ?3), \
+                     verdict = COALESCE(verdict, ?4), \
+                     verdict_by = CASE WHEN ?4 IS NOT NULL THEN COALESCE(verdict_by, ?2) ELSE verdict_by END, \
+                     verdict_at = CASE WHEN ?4 IS NOT NULL THEN COALESCE(verdict_at, ?3) ELSE verdict_at END \
+                 WHERE archived = 0 \
+                   AND UPPER(COALESCE(bssid, '')) = UPPER(?1) \
+                   AND acknowledged = 0",
+                params![bssid, actor, ts, verdict],
+            )
+            .unwrap_or(0)
+    }
+
     /// Newest first; `before_id` pages backwards.
     pub fn list_alerts(&self, q: &AlertQuery) -> Vec<AlertV1> {
         let mut sql = format!("SELECT {} FROM alerts WHERE 1 = 1", ALERT_V1_COLS);

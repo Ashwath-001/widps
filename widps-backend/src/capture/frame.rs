@@ -19,6 +19,12 @@ pub struct Dot11Frame {
     pub dst: String,
     pub ssid: Option<String>,
     pub ds_channel: Option<u8>,
+    pub tsf_us: Option<u64>,
+    pub beacon_interval_tu: Option<u16>,
+    pub csa_channel: Option<u8>,
+    pub has_quiet_ie: bool,
+    pub country_code: Option<String>,
+    pub has_wps: bool,
     pub security: Option<String>,
     pub rssi: Option<i8>,
     pub seq_num: Option<u16>,
@@ -94,6 +100,44 @@ pub fn parse_ds_channel(data: &[u8], mut pos: usize) -> Option<u8> {
     ht_primary
 }
 
+#[derive(Default)]
+struct BeaconIeExtras {
+    csa_channel: Option<u8>,
+    has_quiet_ie: bool,
+    country_code: Option<String>,
+    has_wps: bool,
+}
+
+/// Extracts CSA (37), Quiet IE (40), Country (7), and WPS Vendor IE (221: 00:50:F2:04) in one pass.
+fn parse_beacon_extras(data: &[u8], mut pos: usize) -> BeaconIeExtras {
+    let mut out = BeaconIeExtras::default();
+    while pos + 2 <= data.len() {
+        let tag = data[pos];
+        let len = data[pos + 1] as usize;
+        if pos + 2 + len > data.len() {
+            break;
+        }
+        let body = &data[pos + 2..pos + 2 + len];
+        match tag {
+            7 if len >= 2 && body[0].is_ascii_alphabetic() && body[1].is_ascii_alphabetic() => {
+                out.country_code = Some(String::from_utf8_lossy(&body[..2]).to_ascii_uppercase());
+            }
+            37 if len >= 3 && body[1] > 0 => {
+                out.csa_channel = Some(body[1]);
+            }
+            40 if len >= 6 => {
+                out.has_quiet_ie = true;
+            }
+            221 if len >= 4 && body[..4] == [0x00, 0x50, 0xF2, 0x04] => {
+                out.has_wps = true;
+            }
+            _ => {}
+        }
+        pos += 2 + len;
+    }
+    out
+}
+
 pub fn parse_frame(data: &[u8], radiotap_len: usize, rssi: Option<i8>) -> Option<Dot11Frame> {
     if data.len() < radiotap_len + 24 {
         return None;
@@ -118,14 +162,23 @@ pub fn parse_frame(data: &[u8], radiotap_len: usize, rssi: Option<i8>) -> Option
 
     let mut ssid = None;
     let mut ds_channel = None;
+    let mut tsf_us = None;
+    let mut beacon_interval_tu = None;
+    let mut extras = BeaconIeExtras::default();
     let mut security = None;
 
     match frame_type {
         FrameType::Beacon | FrameType::ProbeResponse => {
             if data.len() >= radiotap_len + 36 {
+                let fixed = &data[radiotap_len + 24..radiotap_len + 36];
+                tsf_us = Some(u64::from_le_bytes([
+                    fixed[0], fixed[1], fixed[2], fixed[3], fixed[4], fixed[5], fixed[6], fixed[7],
+                ]));
+                beacon_interval_tu = Some(u16::from_le_bytes([fixed[8], fixed[9]]));
                 let tag_start = radiotap_len + 36;
                 ssid = parse_ssid(data, tag_start);
                 ds_channel = parse_ds_channel(data, tag_start);
+                extras = parse_beacon_extras(data, tag_start);
                 security = ie_parser::security_signature(data, tag_start);
             }
         }
@@ -153,8 +206,26 @@ pub fn parse_frame(data: &[u8], radiotap_len: usize, rssi: Option<i8>) -> Option
     };
 
     Some(Dot11Frame {
-        frame_type, bssid, src, dst, ssid, ds_channel, security, rssi,
-        seq_num: Some(seq_num), retry, is_qos, protected, duration, reason_code,
+        frame_type,
+        bssid,
+        src,
+        dst,
+        ssid,
+        ds_channel,
+        tsf_us,
+        beacon_interval_tu,
+        csa_channel: extras.csa_channel,
+        has_quiet_ie: extras.has_quiet_ie,
+        country_code: extras.country_code,
+        has_wps: extras.has_wps,
+        security,
+        rssi,
+        seq_num: Some(seq_num),
+        retry,
+        is_qos,
+        protected,
+        duration,
+        reason_code,
     })
 }
 
@@ -501,5 +572,25 @@ mod tests {
         ht_body.extend_from_slice(&[61, 2, 36, 0]); // HT Operation primary channel 36
         let f5 = parse(&build(0x80, 0x00, 1, &ht_body)).unwrap();
         assert_eq!(f5.ds_channel, Some(36));
+    }
+
+    #[test]
+    fn parses_tsf_interval_csa_country_and_wps() {
+        let mut body = Vec::new();
+        body.extend_from_slice(&123_456_789u64.to_le_bytes()); // TSF
+        body.extend_from_slice(&100u16.to_le_bytes()); // 100 TU beacon interval
+        body.extend_from_slice(&[0x01, 0x04]); // capability info
+        body.extend(ssid_tag("CorpAP"));
+        body.extend_from_slice(&[7, 3, b'I', b'N', 0x20]); // Country IN
+        body.extend_from_slice(&[37, 3, 1, 11, 2]); // CSA to ch 11
+        body.extend_from_slice(&[40, 6, 0, 1, 10, 0, 0, 0]); // Quiet IE
+        body.extend_from_slice(&[221, 5, 0x00, 0x50, 0xF2, 0x04, 0x01]); // WPS
+        let f = parse(&build(0x80, 0x00, 1, &body)).unwrap();
+        assert_eq!(f.tsf_us, Some(123_456_789));
+        assert_eq!(f.beacon_interval_tu, Some(100));
+        assert_eq!(f.country_code.as_deref(), Some("IN"));
+        assert_eq!(f.csa_channel, Some(11));
+        assert!(f.has_quiet_ie);
+        assert!(f.has_wps);
     }
 }

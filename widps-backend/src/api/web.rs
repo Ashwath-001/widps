@@ -78,6 +78,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/logs", get(v1_logs))
         .route("/api/v1/ai/explanations", get(v1_explanations))
         .route("/api/v1/ai/evaluation", get(v1_evaluation))
+        .route("/api/v1/recon", get(v1_recon_list))
+        .route("/api/v1/recon/isolate", post(v1_recon_isolate))
+        .route("/api/v1/recon/pin", post(v1_recon_pin))
+        .route("/api/v1/recon/verdict", post(v1_recon_verdict))
         .fallback(legacy)
         .layer(axum::middleware::map_response(security_headers))
         .layer(axum::middleware::from_fn(request_id))
@@ -741,6 +745,211 @@ async fn v1_evaluation(State(st): State<AppState>, req: Request) -> Response {
     }
 }
 
+fn normalize_valid_bssid(raw: &str) -> Option<String> {
+    let up = raw.trim().to_ascii_uppercase();
+    if up.len() == 17 && up.split(':').count() == 6 && up.split(':').all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit())) {
+        if up != "FF:FF:FF:FF:FF:FF" && up != "00:00:00:00:00:00" {
+            return Some(up);
+        }
+    }
+    None
+}
+
+/// GET /api/v1/recon -> Live per-AP L2 behavior & Observation Bay dossiers.
+async fn v1_recon_list(State(st): State<AppState>, req: Request) -> Response {
+    if let Err(r) = guard(&st, req).await {
+        return r;
+    }
+    let items = st.ctx.recon_tracker.lock().unwrap_or_else(|e| e.into_inner()).list_snapshots();
+    let observing_count = items.iter().filter(|i| i.state == crate::detect::recon::ReconState::Observing).count();
+    let verified_count = items.iter().filter(|i| i.state == crate::detect::recon::ReconState::VerifiedThreat).count();
+    json_ok(
+        StatusCode::OK,
+        serde_json::json!({
+            "items": items,
+            "total": items.len(),
+            "observingCount": observing_count,
+            "verifiedCount": verified_count
+        })
+        .to_string(),
+    )
+}
+
+/// POST /api/v1/recon/isolate {"bssid":"...", "ssid"?: "...", "reason"?: "..."}
+async fn v1_recon_isolate(State(st): State<AppState>, req: Request) -> Response {
+    let a = match guard(&st, req).await { Ok(a) => a, Err(r) => return r };
+    let body = match parse_body(&a.ctx, &a.body) { Ok(v) => v, Err(r) => return r };
+    let Some(bssid) = body["bssid"].as_str().and_then(normalize_valid_bssid) else {
+        return a.ctx.err(ApiError::bad_request("invalid_bssid", "valid non-broadcast BSSID required"));
+    };
+    let ssid_body = body["ssid"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let reason = body["reason"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Isolated for SOC observation & L2 recon");
+
+    let ap_ssid = st
+        .ctx
+        .ap_store
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&bssid)
+        .map(|ap| ap.ssid.clone())
+        .filter(|s| !s.is_empty() && s != "<hidden>");
+    let effective_ssid = ssid_body.or(ap_ssid);
+
+    let dossier = st
+        .ctx
+        .recon_tracker
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .isolate_to_observe(&bssid, effective_ssid.as_deref(), reason);
+
+    // Clear current blind score escalation while under observation
+    st.ctx.threat_scorer.lock().unwrap_or_else(|e| e.into_inner()).clear_device(&bssid);
+    if !st.ctx.containment.active_mac_set().contains(&bssid) {
+        if let Some(ap) = st.ctx.ap_store.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&bssid) {
+            ap.status = "Normal".to_string();
+        }
+    }
+
+    let db = st.ctx.database.clone();
+    let actor = a.actor.clone();
+    let bssid_db = bssid.clone();
+    let note_db = reason.to_string();
+    let cleared = blocking(move || {
+        let db = db.lock().unwrap_or_else(|e| e.into_inner());
+        let n = db.ack_all_for_bssid(&bssid_db, None, &actor);
+        db.record_audit(&actor, "recon_isolate", &bssid_db, &format!("{} (cleared_alerts={})", note_db, n));
+        n
+    })
+    .await
+    .unwrap_or(0);
+
+    json_ok(
+        StatusCode::OK,
+        serde_json::json!({
+            "status": "observing",
+            "clearedAlerts": cleared,
+            "dossier": dossier
+        })
+        .to_string(),
+    )
+}
+
+/// POST /api/v1/recon/pin {"bssid":"...", "channel"?: 6} -> locks monitor hopper on AP channel for 4s
+async fn v1_recon_pin(State(st): State<AppState>, req: Request) -> Response {
+    let a = match guard(&st, req).await { Ok(a) => a, Err(r) => return r };
+    let body = match parse_body(&a.ctx, &a.body) { Ok(v) => v, Err(r) => return r };
+    let Some(bssid) = body["bssid"].as_str().and_then(normalize_valid_bssid) else {
+        return a.ctx.err(ApiError::bad_request("invalid_bssid", "valid BSSID required"));
+    };
+    let req_ch = body["channel"].as_u64().and_then(|v| u8::try_from(v).ok()).filter(|&c| (1..=165).contains(&c));
+    let recon_ch = st.ctx.recon_tracker.lock().unwrap_or_else(|e| e.into_inner()).channel_for(&bssid);
+    let ap_ch = st
+        .ctx
+        .ap_store
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&bssid)
+        .map(|ap| ap.channel)
+        .filter(|&c| (1..=165).contains(&c));
+    let ch = match req_ch.or(recon_ch).or(ap_ch) {
+        Some(c) => c,
+        None => return a.ctx.err(ApiError::bad_request("unknown_channel", "channel unknown for target BSSID")),
+    };
+
+    let until_ms = st.ctx.channel_pin.pin(ch, 4000);
+    st.ctx.recon_tracker.lock().unwrap_or_else(|e| e.into_inner()).set_pin_until(&bssid, until_ms);
+
+    let db = st.ctx.database.clone();
+    let actor = a.actor.clone();
+    let bssid_db = bssid.clone();
+    let _ = blocking(move || {
+        db.lock().unwrap_or_else(|e| e.into_inner()).record_audit(&actor, "recon_pin", &bssid_db, &format!("channel={} dwell=4000ms", ch));
+    })
+    .await;
+
+    json_ok(
+        StatusCode::OK,
+        serde_json::json!({
+            "status": "pinned",
+            "bssid": bssid,
+            "channel": ch,
+            "untilMs": until_ms
+        })
+        .to_string(),
+    )
+}
+
+/// POST /api/v1/recon/verdict {"bssid":"...", "action": "clear"|"promote", "reason"?: "..."}
+async fn v1_recon_verdict(State(st): State<AppState>, req: Request) -> Response {
+    let a = match guard(&st, req).await { Ok(a) => a, Err(r) => return r };
+    let body = match parse_body(&a.ctx, &a.body) { Ok(v) => v, Err(r) => return r };
+    let Some(bssid) = body["bssid"].as_str().and_then(normalize_valid_bssid) else {
+        return a.ctx.err(ApiError::bad_request("invalid_bssid", "valid BSSID required"));
+    };
+    let action = body["action"].as_str().unwrap_or("");
+    if !matches!(action, "clear" | "promote") {
+        return a.ctx.err(ApiError::bad_request("invalid_action", "action must be 'clear' or 'promote'"));
+    }
+    let clear = action == "clear";
+    let note = body["reason"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(
+        if clear { "Cleared by SOC analyst after observation" } else { "Escalated to Confirmed Threat after SOC recon" }
+    );
+
+    let dossier = {
+        let mut rt = st.ctx.recon_tracker.lock().unwrap_or_else(|e| e.into_inner());
+        if rt.set_verdict(&bssid, clear, note).is_none() {
+            rt.isolate_to_observe(&bssid, None, note);
+            rt.set_verdict(&bssid, clear, note)
+        } else {
+            rt.set_verdict(&bssid, clear, note)
+        }
+    };
+
+    if clear {
+        st.ctx
+            .threat_scorer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .suppress_device(&bssid, std::time::Duration::from_secs(1800));
+        if !st.ctx.containment.active_mac_set().contains(&bssid) {
+            if let Some(ap) = st.ctx.ap_store.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&bssid) {
+                ap.status = "Normal".to_string();
+            }
+        }
+    } else {
+        let mut ts = st.ctx.threat_scorer.lock().unwrap_or_else(|e| e.into_inner());
+        ts.unsuppress_device(&bssid);
+        let ssid_ref = dossier.as_ref().map(|d| d.ssid.as_str()).filter(|s| *s != "<hidden>");
+        ts.add_evidence(&bssid, ssid_ref, "soc_recon", 65.0, note);
+        if let Some(ap) = st.ctx.ap_store.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&bssid) {
+            ap.status = "Malicious".to_string();
+        }
+    }
+
+    let db = st.ctx.database.clone();
+    let actor = a.actor.clone();
+    let bssid_db = bssid.clone();
+    let note_db = note.to_string();
+    let action_s = action.to_string();
+    let _ = blocking(move || {
+        let db = db.lock().unwrap_or_else(|e| e.into_inner());
+        if clear {
+            let _ = db.ack_all_for_bssid(&bssid_db, Some("false_positive"), &actor);
+        }
+        db.record_audit(&actor, "recon_verdict", &bssid_db, &format!("{}: {}", action_s, note_db));
+    })
+    .await;
+
+    json_ok(
+        StatusCode::OK,
+        serde_json::json!({
+            "status": if clear { "cleared" } else { "promoted" },
+            "dossier": dossier
+        })
+        .to_string(),
+    )
+}
+
 /// Last `max` bytes of a file, starting at a line boundary.
 fn read_tail(path: &str, max: u64) -> String {
     use std::io::{Read, Seek, SeekFrom};
@@ -791,6 +1000,10 @@ pub fn openapi_doc() -> serde_json::Value {
             "/api/v1/logs": { "get": op("Structured logs for today; query: level, service, limit, offset (admin)") },
             "/api/v1/ai/explanations": { "get": op("SHAP explanations for ML predictions, newest first; query: limit (1-500), before_id") },
             "/api/v1/ai/evaluation": { "get": op("Cached hold-out evaluation of the model in use (accuracy, macro F1, confusion matrix, method)") },
+            "/api/v1/recon": { "get": op("Live per-AP L2 behavior & Observation Bay dossiers") },
+            "/api/v1/recon/isolate": { "post": op("Move a BSSID into SOC Observation Bay without blind critical escalation (admin)") },
+            "/api/v1/recon/pin": { "post": op("Pin monitor radio to a BSSID's channel for 4s focused recon dwell (admin)") },
+            "/api/v1/recon/verdict": { "post": op("Clear benign AP or promote verified threat after SOC recon (admin)") },
             "/api/v1/openapi.json": { "get": op("This document") },
             "/api/v1/{legacy}": { "get": op("Every other /api/<path> route is also served as /api/v1/<path> with v1 error bodies; these keep their legacy response shapes until ported") }
         }
@@ -886,6 +1099,8 @@ mod tests {
             database,
             webhook_config: Arc::new(Mutex::new(crate::api::webhook::WebhookConfig::default())),
             containment,
+            recon_tracker: Arc::new(Mutex::new(crate::detect::recon::ReconTracker::new())),
+            channel_pin: Arc::new(crate::capture::channel_hopper::ChannelPin::new()),
         };
         AppState { ctx, auth: Arc::new(cfg) }
     }
@@ -1535,6 +1750,34 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         assert_eq!(hist[0]["has_features"], false);
         assert_eq!(hist[1]["has_features"], true);
+    }
+
+    #[tokio::test]
+    async fn v1_recon_isolate_pin_and_verdict_lifecycle() {
+        let st = state();
+        let viewer = login_as(&st, "viewer").await;
+        let admin = login_as(&st, "admin").await;
+
+        let (s, _) = json_of(&st, write("/api/v1/recon/isolate", &viewer, r#"{"bssid":"60:BD:2C:C7:0A:D9"}"#)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+
+        st.ctx.threat_scorer.lock().unwrap().add_evidence("60:BD:2C:C7:0A:D9", Some("Airtel_Ja$_01"), "rogue_ap", 45.0, "test");
+        let (s, res) = json_of(&st, write("/api/v1/recon/isolate", &admin, r#"{"bssid":"60:BD:2C:C7:0A:D9","ssid":"Airtel_Ja$_01","reason":"Observe behavior"}"#)).await;
+        assert_eq!(s, StatusCode::OK, "{}", res);
+        assert_eq!(res["status"], "observing");
+        assert_eq!(st.ctx.threat_scorer.lock().unwrap().get_score("60:BD:2C:C7:0A:D9"), 0.0);
+
+        let (s, pin) = json_of(&st, write("/api/v1/recon/pin", &admin, r#"{"bssid":"60:BD:2C:C7:0A:D9","channel":6}"#)).await;
+        assert_eq!(s, StatusCode::OK, "{}", pin);
+        assert_eq!(st.ctx.channel_pin.active_channel(), Some(6));
+
+        let (s, list) = json_of(&st, authed("GET", "/api/v1/recon", &viewer).body(Body::empty()).unwrap()).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(list["observingCount"], 1);
+
+        let (s, clr) = json_of(&st, write("/api/v1/recon/verdict", &admin, r#"{"bssid":"60:BD:2C:C7:0A:D9","action":"clear","reason":"Genuine ISP mesh"}"#)).await;
+        assert_eq!(s, StatusCode::OK, "{}", clr);
+        assert_eq!(clr["status"], "cleared");
     }
 }
 

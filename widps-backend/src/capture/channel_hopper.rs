@@ -2,10 +2,52 @@ use serde::Serialize;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Temporary channel lock used by SOC Recon when dwelling on a target AP channel.
+pub struct ChannelPin {
+    channel: AtomicU8,
+    until_ms: AtomicU64,
+}
+
+impl ChannelPin {
+    pub fn new() -> Self {
+        Self {
+            channel: AtomicU8::new(0),
+            until_ms: AtomicU64::new(0),
+        }
+    }
+
+    fn now_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    /// Pins channel hopping onto `ch` for `duration_ms` (clamped 1s..15s). Returns expiry epoch ms.
+    pub fn pin(&self, ch: u8, duration_ms: u64) -> u64 {
+        let clamped = duration_ms.clamp(1000, 15_000);
+        let until = Self::now_ms().saturating_add(clamped);
+        self.channel.store(ch, Ordering::Release);
+        self.until_ms.store(until, Ordering::Release);
+        until
+    }
+
+    pub fn active_channel(&self) -> Option<u8> {
+        let until = self.until_ms.load(Ordering::Acquire);
+        if until > 0 && Self::now_ms() < until {
+            let ch = self.channel.load(Ordering::Acquire);
+            if ch > 0 {
+                return Some(ch);
+            }
+        }
+        None
+    }
+}
 
 pub const CHANNELS_24: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 pub const CHANNELS_5_DEFAULT: &[u8] = &[36, 40, 44, 48, 149, 153, 157, 161, 165];
@@ -111,12 +153,23 @@ pub fn spawn(
     hop_interval_ms: Arc<AtomicU32>,
     hopping_enabled: Arc<AtomicBool>,
     band_mode: Arc<AtomicU8>,
+    channel_pin: Arc<ChannelPin>,
 ) {
     thread::spawn(move || {
         let (ch24, ch5) = discover_channels(&iface);
         let mut idx: usize = 0;
         loop {
             let interval = Duration::from_millis(hop_interval_ms.load(Ordering::Acquire).clamp(100, 5000) as u64);
+            if let Some(pin_ch) = channel_pin.active_channel() {
+                if Path::new(&format!("/sys/class/net/{}", iface)).exists() {
+                    if current_channel.load(Ordering::Acquire) != pin_ch {
+                        set_channel(&iface, pin_ch);
+                        current_channel.store(pin_ch, Ordering::Release);
+                    }
+                }
+                thread::sleep(Duration::from_millis(250));
+                continue;
+            }
             if !hopping_enabled.load(Ordering::Acquire) {
                 thread::sleep(interval);
                 continue;

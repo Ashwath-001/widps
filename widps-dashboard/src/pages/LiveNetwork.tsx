@@ -1,12 +1,19 @@
-import { useMemo, useState } from 'react';
-import { Search, X, SignalHigh, Radio, Shield, Wifi } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Search, X, SignalHigh, Radio, Shield, Wifi, Radar } from 'lucide-react';
 import Card from '../components/common/Card';
 import StatusBadge from '../components/common/StatusBadge';
+import ReconForensicsPanel from '../components/common/ReconForensicsPanel';
 import { useScannedNetworks, useSystemStatus } from '../hooks/useLiveData';
 import { useToastContext } from '../hooks/useToastContext';
 import { useSession } from '../components/auth/SessionContext';
 import type { AccessPoint } from '../types';
 import { downloadCsv } from '../lib/csv';
+import {
+  fetchReconDossiers,
+  isolateToObservationBay,
+  pinChannelRecon,
+  type ApReconSnapshot,
+} from '../lib/reconApi';
 
 function CategoryBadge({ category }: { category?: string }) {
   const map: Record<string, { label: string; cls: string }> = {
@@ -95,6 +102,33 @@ export default function LiveNetwork() {
   const isAdmin = session?.role === 'admin';
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<AccessPoint | null>(null);
+  const [reconByBssid, setReconByBssid] = useState<Record<string, ApReconSnapshot>>({});
+  const [reconBusy, setReconBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadRecon = async () => {
+      try {
+        const res = await fetchReconDossiers();
+        if (cancelled) return;
+        const map: Record<string, ApReconSnapshot> = {};
+        for (const item of res.items ?? []) {
+          map[item.bssid.toUpperCase()] = item;
+        }
+        setReconByBssid(map);
+      } catch {
+        /* retry next tick */
+      }
+    };
+    loadRecon();
+    const id = setInterval(loadRecon, selected ? 2000 : 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [selected]);
+
+  const selectedDossier = selected ? reconByBssid[selected.bssid.toUpperCase()] : undefined;
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -268,11 +302,67 @@ export default function LiveNetwork() {
               <DetailRow icon={Radio} label="Last Seen" value={selected.lastSeen} mono />
             </div>
 
+            {selectedDossier && (
+              <div className="mt-5 pt-4 border-t border-[var(--color-border-soft)]">
+                <p className="text-[11px] font-medium text-[var(--color-text-secondary)] uppercase mb-2.5">
+                  L2 Behavioral Forensics ({selectedDossier.state.replace('_', ' ')})
+                </p>
+                <ReconForensicsPanel dossier={selectedDossier} compact />
+              </div>
+            )}
+
             {/* Actions */}
             <div className="mt-6 pt-4 border-t border-[var(--color-border-soft)] space-y-2">
               <p className="text-[11px] font-medium text-[var(--color-text-secondary)] uppercase mb-2">
                 Actions {!isAdmin && '(Admin role required)'}
               </p>
+              <button
+                type="button"
+                disabled={!isAdmin || reconBusy || selected.channel <= 0}
+                onClick={async () => {
+                  setReconBusy(true);
+                  try {
+                    const out = await pinChannelRecon(selected.bssid, selected.channel);
+                    toast.show(`Pinned sensor radio to CH ${out.channel} for 4s recon`, 'info');
+                  } catch (err) {
+                    toast.show(err instanceof Error ? err.message : 'Channel pin failed', 'error');
+                  } finally {
+                    setReconBusy(false);
+                  }
+                }}
+                className="w-full h-[34px] rounded-lg text-xs font-medium border border-sky-500/35 text-sky-300 hover:bg-sky-500/10 flex items-center justify-center gap-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <Radio size={12} /> Pin CH {selected.channel} &amp; Recon (4s)
+              </button>
+              <button
+                type="button"
+                disabled={!isAdmin || reconBusy}
+                onClick={async () => {
+                  setReconBusy(true);
+                  try {
+                    const res = await isolateToObservationBay(
+                      selected.bssid,
+                      selected.ssid || undefined,
+                      'Isolated from Wi-Fi Networks inspector for L2 observation',
+                    );
+                    setReconByBssid((prev) => ({
+                      ...prev,
+                      [selected.bssid.toUpperCase()]: res.dossier,
+                    }));
+                    toast.show(
+                      `Isolated ${selected.bssid} to Observation Bay (${res.clearedAlerts} alert(s) cleared)`,
+                      'info',
+                    );
+                  } catch (err) {
+                    toast.show(err instanceof Error ? err.message : 'Isolation failed', 'error');
+                  } finally {
+                    setReconBusy(false);
+                  }
+                }}
+                className="w-full h-[34px] rounded-lg text-xs font-medium border border-amber-500/35 text-amber-300 hover:bg-amber-500/10 flex items-center justify-center gap-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <Radar size={12} /> Isolate to Observation Bay
+              </button>
               <button
                 type="button"
                 disabled={!isAdmin}

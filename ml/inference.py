@@ -31,6 +31,7 @@ FEATURE_NAMES_PATH = OUTPUT_DIR / "feature_names.txt"
 
 WINDOW_SIZE_SEC = 1.0
 ALERT_THRESHOLD = 0.70
+MIN_ML_FRAMES = max(1, int(os.environ.get("WIDPS_MIN_ML_FRAMES", "8")))
 META_COLS = {"label", "label_name", "file", "folder"}
 
 BACKEND_ALERTS_FILE = "widps_alerts.jsonl"
@@ -183,7 +184,17 @@ class WIDPSClassifier:
 
     def predict_window(self, frames: list) -> dict:
         if not frames:
-            return {"label": "Normal", "confidence": 1.0, "threat_score": 0}
+            return {"label": "Normal", "confidence": 1.0, "threat_score": 0, "frame_count": 0}
+        # Sparse windows (< MIN_ML_FRAMES) caused by 300ms channel hopping skew inter-frame stats.
+        if len(frames) < MIN_ML_FRAMES:
+            return {
+                "label": "Normal",
+                "confidence": 1.0,
+                "threat_score": 0,
+                "frame_count": len(frames),
+                "probabilities": {"Normal": 1.0},
+                "skipped_sparse": True,
+            }
 
         t0 = time.perf_counter()
 

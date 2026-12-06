@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 const FLOOD_WINDOW: Duration = Duration::from_secs(5);
 const FLOOD_THRESHOLD: u32 = 30;
 const PROBE_ALERT_INTERVAL: Duration = Duration::from_secs(15);
+const MAX_TRACKED_DEVICES: usize = 2048;
 
 struct DeviceProbeState {
     count: u32,
@@ -25,6 +26,14 @@ impl ProbeFloodDetector {
 
     pub fn process(&mut self, mac: &str, ssid: &str) -> bool {
         let now = Instant::now();
+        if !self.devices.contains_key(mac) && self.devices.len() >= MAX_TRACKED_DEVICES {
+            self.devices.retain(|_, st| now.duration_since(st.window_start) <= Duration::from_secs(30));
+            if self.devices.len() >= MAX_TRACKED_DEVICES {
+                if let Some(oldest) = self.devices.iter().min_by_key(|(_, st)| st.window_start).map(|(k, _)| k.clone()) {
+                    self.devices.remove(&oldest);
+                }
+            }
+        }
         let entry = self.devices.entry(mac.to_string()).or_insert_with(|| DeviceProbeState {
             count: 0,
             window_start: now,

@@ -262,6 +262,8 @@ fn main() {
     let ml_prediction = Arc::clone(&ml.latest_prediction);
 
     let threat_scorer = Arc::new(Mutex::new(ThreatScorer::new()));
+    let recon_tracker = Arc::new(Mutex::new(detect::recon::ReconTracker::new()));
+    let channel_pin = Arc::new(capture::channel_hopper::ChannelPin::new());
     let sse_broadcaster = Arc::new(Mutex::new(SseBroadcaster::new()));
     alert::set_broadcaster(Arc::clone(&sse_broadcaster));
     alert::set_database(Arc::clone(&database));
@@ -411,6 +413,8 @@ fn main() {
             database: Arc::clone(&database),
             webhook_config: Arc::clone(&webhook_config),
             containment: Arc::clone(&containment),
+            recon_tracker: Arc::clone(&recon_tracker),
+            channel_pin: Arc::clone(&channel_pin),
         },
         auth::AuthConfig::from_env(),
     );
@@ -440,7 +444,39 @@ fn main() {
                 Arc::clone(&config_flags.hop_interval_ms),
                 Arc::clone(&config_flags.hopping_enabled),
                 Arc::clone(&config_flags.band_mode),
+                Arc::clone(&channel_pin),
             );
+        }
+        if cap_opt.is_some() {
+            let watchdog_pps = Arc::clone(&packets_per_second);
+            let watchdog_iface = iface.clone();
+            std::thread::Builder::new().name("widps-rf-watchdog".into()).spawn(move || {
+                let mut active_baseline = false;
+                let mut zero_secs: u64 = 0;
+                let mut last_alert: Option<Instant> = None;
+                loop {
+                    std::thread::sleep(Duration::from_secs(5));
+                    let pps = watchdog_pps.load(Ordering::Relaxed);
+                    if pps >= 5 {
+                        active_baseline = true;
+                        zero_secs = 0;
+                    } else if active_baseline && pps == 0 && std::path::Path::new(&format!("/sys/class/net/{}", watchdog_iface)).exists() {
+                        zero_secs += 5;
+                        if zero_secs >= 15 && last_alert.is_none_or(|t| t.elapsed() >= Duration::from_secs(120)) {
+                            last_alert = Some(Instant::now());
+                            alert::fire_from(
+                                "rf_watchdog",
+                                None,
+                                alert::Severity::High,
+                                "Sensor Blind / Possible RF Jamming",
+                                &format!("Interface {} dropped to 0 pkt/s for {}s after prior active traffic (possible broadband RF jamming or driver stall).", watchdog_iface, zero_secs),
+                            );
+                        }
+                    } else {
+                        zero_secs = 0;
+                    }
+                }
+            }).ok();
         }
         let mut seen_aps: HashSet<String> = HashSet::new();
         let mut known_ssids_live: HashSet<String> = HashSet::new();
@@ -462,6 +498,7 @@ fn main() {
         let mut last_ap_prune = Instant::now();
         let mut cached_quarantines: HashSet<String> = HashSet::new();
         let mut last_q_refresh = Instant::now() - Duration::from_secs(10);
+        let mut ml_persistence: HashMap<String, (String, Instant, u8)> = HashMap::new();
 
         if let Some(ref rp) = replay_path {
             println!("WIDPS Offline PCAP Replay Started on {} (loop={})", rp, replay_loop);
@@ -474,6 +511,7 @@ fn main() {
         let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<capture::CapturedFrame>(capture::FRAME_QUEUE_CAPACITY);
         let (cap_channel, cap_runtime, proc_runtime) = (Arc::clone(&current_channel), Arc::clone(&runtime), Arc::clone(&runtime));
         let proc_containment = Arc::clone(&containment);
+        let proc_recon = Arc::clone(&recon_tracker);
         let mut last_reset_epoch = proc_runtime.reset_epoch();
         // Detection runs on its own thread so a slow detector, lock or disk write never stalls libpcap.
         let processor = std::thread::Builder::new().name("widps-processor".into()).spawn(move || {
@@ -496,6 +534,8 @@ fn main() {
                 blacklist_watch = passive_block::BlacklistWatch::new(passive_block::REALERT_INTERVAL);
                 quarantine_watch = passive_block::BlacklistWatch::new(passive_block::REALERT_INTERVAL);
                 let _ = ml_attribution.take_dominant();
+                ml_persistence.clear();
+                proc_recon.lock().unwrap().clear_all();
                 log_info!("processor", "Cleared runtime detector state after capture reset");
             }
             if last_q_refresh.elapsed() >= Duration::from_secs(2) {
@@ -519,7 +559,9 @@ fn main() {
                 Some(f) => f,
                 None => {
                     if let Some(eapol) = frame::parse_eapol_frame(data, rt.header_len) {
+                        proc_recon.lock().unwrap().observe_eapol(&eapol.bssid, eapol.message_num);
                         if eapol_detector.process(&eapol.bssid, &eapol.src, &eapol.dst, eapol.message_num, eapol.retry) {
+                            proc_recon.lock().unwrap().note_stage(&eapol.bssid, &format!("EAPOL M{} Replay / PMKID Burst", eapol.message_num));
                             threat_scorer.lock().unwrap().add_evidence(
                                 &eapol.bssid,
                                 None,
@@ -537,6 +579,55 @@ fn main() {
             };
 
             let frame_ts = captured.ts;
+            {
+                let is_wl_mac = whitelist.lock().unwrap().has_bssid(&parsed.bssid);
+                let recon_out = proc_recon.lock().unwrap().observe_frame(
+                    &parsed,
+                    channel,
+                    &oui_db.lookup(&parsed.bssid),
+                    is_wl_mac,
+                );
+                if recon_out.tsf_reset_alert {
+                    alert::fire_from(
+                        "recon_forensics",
+                        Some(&parsed.bssid),
+                        alert::Severity::High,
+                        "Hardware TSF Clock Reset Detected",
+                        &format!("BSSID {} (SSID: '{}') reset its 64-bit hardware TSF timestamp repeatedly on Ch {} — strong indicator of BSSID spoofing.", parsed.bssid, parsed.ssid.as_deref().unwrap_or("<hidden>"), channel),
+                    );
+                    threat_scorer.lock().unwrap().add_evidence(&parsed.bssid, parsed.ssid.as_deref(), "fingerprint", 25.0, "Repeated 64-bit TSF hardware clock reset");
+                }
+                if recon_out.csa_hijack_alert {
+                    alert::fire_from(
+                        "csa_detector",
+                        Some(&parsed.bssid),
+                        alert::Severity::High,
+                        "Forged CSA / Quiet Channel-Switch Injection",
+                        &format!("BSSID {} transmitted repeated 802.11h CSA/Quiet channel-switch directives (target Ch {:?}) — possible channel-hijack or Kr00k trigger.", parsed.bssid, parsed.csa_channel),
+                    );
+                    threat_scorer.lock().unwrap().add_evidence(&parsed.bssid, parsed.ssid.as_deref(), "rogue_ap", 24.0, "Repeated CSA/Quiet channel-switch IE burst");
+                }
+                if recon_out.nav_abuse_alert {
+                    alert::fire_from(
+                        "nav_abuse",
+                        Some(&parsed.bssid),
+                        alert::Severity::High,
+                        "Virtual Carrier-Sense NAV Jamming",
+                        &format!("BSSID {} flooded high Duration/NAV values ({} us) on Ch {} to silence neighboring stations.", parsed.bssid, parsed.duration, channel),
+                    );
+                    threat_scorer.lock().unwrap().add_evidence(&parsed.bssid, parsed.ssid.as_deref(), "beacon_flood", 22.0, "High-duration NAV reservation flood");
+                }
+                if recon_out.slow_deauth_alert {
+                    alert::fire_from(
+                        "deauth_slow",
+                        Some(&parsed.bssid),
+                        alert::Severity::High,
+                        "Low-and-Slow Deauthentication Coercion",
+                        &format!("BSSID {} emitted sustained low-rate Deauth/Disassoc frames (Reason {}) within 60s.", parsed.bssid, parsed.reason_code),
+                    );
+                    threat_scorer.lock().unwrap().add_evidence(&parsed.bssid, parsed.ssid.as_deref(), "deauth_detector", 24.0, "Low-and-slow deauth coercion across 60s");
+                }
+            }
 
             {
                 let bridge = ml.as_ref();
@@ -677,16 +768,20 @@ fn main() {
                         }
                     }
 
-                    if parsed.rssi.is_some() {
+                    let is_observing_ap = proc_recon.lock().unwrap().is_observing(&parsed.bssid);
+                    if parsed.rssi.is_some() && !is_observing_ap {
                         threat_scorer.lock().unwrap().observe_rssi(&parsed.bssid, Some(&ssid), rssi_val, channel, parsed.ds_channel, cat == "AuthorizedInfra");
                     }
                     if is_rogue {
-                        threat_scorer.lock().unwrap().add_evidence(
-                            &parsed.bssid, Some(&ssid), "rogue_ap", 22.0,
-                            "Rogue AP / Evil Twin rule triggered on shared/existing SSID",
-                        );
-                        threat_intel.lock().unwrap().report_detection(&parsed.bssid, "rogue_ap", "High");
-                        maybe_auto_quarantine(&parsed.bssid, "rogue_ap", &format!("Rogue AP / Evil Twin rule triggered on {}", ssid), &threat_scorer, &proc_containment);
+                        proc_recon.lock().unwrap().note_stage(&parsed.bssid, "Shared SSID / Cipher Mismatch");
+                        if !is_observing_ap {
+                            threat_scorer.lock().unwrap().add_evidence(
+                                &parsed.bssid, Some(&ssid), "rogue_ap", 22.0,
+                                "Rogue AP / Evil Twin rule triggered on shared/existing SSID",
+                            );
+                            threat_intel.lock().unwrap().report_detection(&parsed.bssid, "rogue_ap", "High");
+                            maybe_auto_quarantine(&parsed.bssid, "rogue_ap", &format!("Rogue AP / Evil Twin rule triggered on {}", ssid), &threat_scorer, &proc_containment);
+                        }
                         if let Ok(guard) = honeypot::SHARED_MONITOR.lock() {
                             if let Some(ref hm) = *guard {
                                 hm.lock().unwrap().mark_suspected_rogue_operator(&parsed.bssid, &format!("Evil Twin candidate on {}", ssid));
@@ -697,14 +792,17 @@ fn main() {
                     if data.len() > rt.header_len + 36 {
                         let fp = fingerprint::extract_fingerprint(data, rt.header_len + 36);
                         if let Some(mismatch) = fingerprint_store.check_and_store(&parsed.bssid, &fp) {
-                            threat_scorer.lock().unwrap().add_evidence(
-                                &mismatch.bssid,
-                                Some(&ssid),
-                                "fingerprint",
-                                20.0,
-                                &format!("Device fingerprint changed (hash {:x} → {:x}) — possible hardware swap or Evil Twin", mismatch.old_hash, mismatch.new_hash),
-                            );
-                            mark_ap_threat(&ap_store, &mismatch.bssid, "Suspicious");
+                            proc_recon.lock().unwrap().note_stage(&mismatch.bssid, "IE Fingerprint Drift");
+                            if !is_observing_ap {
+                                threat_scorer.lock().unwrap().add_evidence(
+                                    &mismatch.bssid,
+                                    Some(&ssid),
+                                    "fingerprint",
+                                    20.0,
+                                    &format!("Device fingerprint changed (hash {:x} → {:x}) — possible hardware swap or Evil Twin", mismatch.old_hash, mismatch.new_hash),
+                                );
+                                mark_ap_threat(&ap_store, &mismatch.bssid, "Suspicious");
+                            }
                         }
                     }
 
@@ -870,6 +968,7 @@ fn main() {
                         deauth_thresh,
                     );
                     if is_flood {
+                        proc_recon.lock().unwrap().note_stage(&parsed.bssid, &format!("Deauth Flood Burst (Reason {})", parsed.reason_code));
                         threat_scorer.lock().unwrap().add_evidence(
                             &parsed.bssid, None, "deauth_detector", 35.0,
                             "Deauth/disassoc flood threshold exceeded",
@@ -977,27 +1076,62 @@ fn main() {
                 }
             }
 
-            // Feed ML predictions & SHAP explanations to ThreatScorer + SQLite when confident (>= configured threshold)
+            // Feed ML predictions & SHAP explanations via Observation Gate + Multi-Window Persistence
             if let Some(pred) = ml_gate.take_new(&ml_prediction) {
                 let window_bssid = ml_attribution.take_dominant();
                 let target_bssid = pred.bssid.as_deref().or(window_bssid.as_deref());
                 let min_conf = (config_flags.ml_confidence_pct.load(Ordering::Relaxed).clamp(50, 99) as f64) / 100.0;
-                if pred.label != "Normal" && pred.confidence >= min_conf {
+                if pred.label != "Normal" && pred.confidence >= min_conf && pred.frame_count >= 8 {
                     if let Some(bssid) = target_bssid {
-                        threat_scorer.lock().unwrap().add_ml_evidence(
-                            bssid,
-                            &pred.label,
-                            pred.confidence,
-                            pred.threat_score,
-                        );
-                        mark_ap_threat(&ap_store, bssid, "Suspicious");
-                        maybe_auto_quarantine(
-                            bssid,
-                            "ml_onnx",
-                            &format!("AI classified {} ({:.0}%)", pred.label, pred.confidence * 100.0),
-                            &threat_scorer,
-                            &proc_containment,
-                        );
+                        let bssid_up = bssid.to_ascii_uppercase();
+                        let ap_ssid = ap_store.lock().unwrap().get(&bssid_up).map(|ap| ap.ssid.clone());
+                        let is_trusted_ap = ap_ssid
+                            .as_deref()
+                            .is_some_and(|s| whitelist.lock().unwrap().is_trusted(s, &bssid_up));
+                        let is_observing = proc_recon.lock().unwrap().is_observing(&bssid_up);
+
+                        if !is_trusted_ap {
+                            let now_ml = Instant::now();
+                            let hits = match ml_persistence.get_mut(&bssid_up) {
+                                Some((prev_lbl, ts, count)) if *prev_lbl == pred.label && now_ml.duration_since(*ts) <= Duration::from_secs(20) => {
+                                    *ts = now_ml;
+                                    *count = count.saturating_add(1);
+                                    *count
+                                }
+                                _ => {
+                                    ml_persistence.insert(bssid_up.clone(), (pred.label.clone(), now_ml, 1));
+                                    1
+                                }
+                            };
+
+                            let note = format!(
+                                "ML classified {} ({:.0}% on {} frames)",
+                                pred.label,
+                                pred.confidence * 100.0,
+                                pred.frame_count
+                            );
+                            proc_recon.lock().unwrap().note_stage(&bssid_up, &note);
+
+                            if hits == 1 && !is_observing {
+                                // First uncorroborated hit goes to Observation Bay instead of blind 70+ scoring
+                                proc_recon.lock().unwrap().isolate_to_observe(&bssid_up, ap_ssid.as_deref(), &note);
+                            } else if hits >= 2 && !is_observing {
+                                threat_scorer.lock().unwrap().add_ml_evidence(
+                                    &bssid_up,
+                                    &pred.label,
+                                    pred.confidence,
+                                    pred.threat_score,
+                                );
+                                mark_ap_threat(&ap_store, &bssid_up, "Suspicious");
+                                maybe_auto_quarantine(
+                                    &bssid_up,
+                                    "ml_onnx",
+                                    &note,
+                                    &threat_scorer,
+                                    &proc_containment,
+                                );
+                            }
+                        }
                     }
                     ml_bridge::persist_prediction(&database.lock().unwrap(), &pred, target_bssid);
                     if let Ok(json) = serde_json::to_string(&pred) {

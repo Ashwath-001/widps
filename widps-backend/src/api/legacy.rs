@@ -250,6 +250,8 @@ pub struct ApiCtx {
     pub database: SharedDatabase,
     pub webhook_config: crate::api::webhook::SharedWebhookConfig,
     pub containment: crate::detect::containment::SharedContainment,
+    pub recon_tracker: Arc<Mutex<crate::detect::recon::ReconTracker>>,
+    pub channel_pin: Arc<crate::capture::channel_hopper::ChannelPin>,
 }
 
 pub struct ApiResponse {
@@ -278,6 +280,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
     let ApiCtx {
         runtime, ap_store, current_channel, client_tracker, packets_per_second, traffic_history,
         ml_prediction, ml_bridge, threat_scorer, sse_broadcaster, config_flags, database, webhook_config, containment,
+        recon_tracker, channel_pin: _,
     } = ctx;
     let url_path = raw_url.split('?').next().unwrap_or(raw_url).trim_end_matches('/');
     let (status, body) = match url_path {
@@ -1031,6 +1034,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
                             ap_store.lock().unwrap().clear();
                             client_tracker.lock().unwrap().clear();
                             threat_scorer.lock().unwrap().clear();
+                            recon_tracker.lock().unwrap().clear_all();
                             traffic_history.lock().unwrap().clear();
                             if let Ok(guard) = crate::detect::threat_intel::SHARED_INTEL.lock() {
                                 if let Some(ref ti) = *guard {
