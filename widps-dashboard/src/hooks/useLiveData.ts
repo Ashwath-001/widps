@@ -202,6 +202,9 @@ export function useLiveFeed(): LiveFeedItem[] {
   const [feed, setFeed] = useState<LiveFeedItem[]>([]);
   const lastEventIdRef = useRef(0);
   const alerts = useLiveAlerts(3000);
+  const networks = useScannedNetworks();
+  const networksRef = useRef(networks);
+  networksRef.current = networks;
   const seenIdsRef = useRef<Set<string> | null>(null);
 
   useEffect(() => {
@@ -211,12 +214,24 @@ export function useLiveFeed(): LiveFeedItem[] {
     if (seen === null) return; // first load: existing alerts are not "new"
     const newAlerts = alerts.filter((a) => !seen.has(a.id));
     if (newAlerts.length > 0) {
-      const newItems: LiveFeedItem[] = newAlerts.map((a) => ({
-        id: `feed-${a.id}`,
-        time: a.time,
-        message: a.title,
-        tone: a.severity === 'Critical' ? 'danger' : a.severity === 'High' ? 'warning' : 'info',
-      }));
+      const ssidByMac = new Map(networksRef.current.map((ap) => [ap.bssid.toUpperCase(), ap.ssid]));
+      const newItems: LiveFeedItem[] = newAlerts.map((a) => {
+        const bssid = a.bssid?.toUpperCase() || a.detail?.match(/\b(?:BSSID|MAC):\s*([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})/i)?.[1]?.toUpperCase();
+        const detailSsid = a.detail?.match(/\bSSID:\s*['"]?([^|'\n"]+)/i)?.[1]?.trim();
+        const resolvedSsid =
+          (bssid ? ssidByMac.get(bssid) : undefined) ||
+          (detailSsid && detailSsid !== '<unknown>' ? detailSsid : undefined);
+        const label =
+          resolvedSsid && resolvedSsid !== '<hidden>'
+            ? `${resolvedSsid}${bssid ? ` · ${bssid}` : ''}`
+            : bssid;
+        return {
+          id: `feed-${a.id}`,
+          time: a.time,
+          message: label ? `${a.title} (${label})` : a.title,
+          tone: a.severity === 'Critical' ? 'danger' : a.severity === 'High' ? 'warning' : 'info',
+        };
+      });
       setFeed((prev) => [...newItems, ...prev].slice(0, 30));
 
       const hasCritical = newAlerts.some((a) => a.severity === 'Critical');

@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import Card from '../components/common/Card';
 import StatusBadge from '../components/common/StatusBadge';
-import { useLiveAlerts } from '../hooks/useLiveData';
+import { useLiveAlerts, useScannedNetworks } from '../hooks/useLiveData';
 import { useToastContext } from '../hooks/useToastContext';
 import { ackAlert, setVerdict } from '../lib/alertsApi';
 import { useSession } from '../components/auth/SessionContext';
@@ -27,6 +27,8 @@ const MAC_EXACT_RE = /^[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}$/;
 
 interface EnrichedThreat extends ThreatEvent {
   detail: string;
+  vendor?: string;
+  evidenceSummary?: string;
   detector?: string;
   verdict?: AlertItem['verdict'];
   acknowledged?: boolean;
@@ -88,6 +90,7 @@ async function readError(res: Response, fallback: string): Promise<string> {
 export default function ThreatMap() {
   const [, navigate] = useHashRoute();
   const alerts = useLiveAlerts();
+  const networks = useScannedNetworks();
   const toast = useToastContext();
   const { session } = useSession() ?? {};
   const isAdmin = session?.role === 'admin';
@@ -140,13 +143,34 @@ export default function ThreatMap() {
     return () => { cancelled = true; };
   }, [refreshSecurityState]);
 
+  const apByBssid = useMemo(() => {
+    const map = new Map<string, (typeof networks)[number]>();
+    for (const ap of networks) {
+      map.set(ap.bssid.toUpperCase(), ap);
+    }
+    return map;
+  }, [networks]);
+
   const threats: EnrichedThreat[] = useMemo(() => {
+    const isPlaceholderSsid = (val?: string | null) =>
+      !val || val === '<unknown>' || val === '<hidden>' || val === '<Hidden>' || val === '(Observed Network)';
+
     return alerts.map((a, i) => {
       const attackerMac = extractAttackerMac(a);
       const hasValidMac = isActionableMac(attackerMac);
-      const ssidMatch = a.detail?.match(/SSID:\s*['"]?([^|'\n"]+)/i);
-      const chMatch = a.detail?.match(/(?:CH|channel):\s*(\d+)/i);
-      const dstMatch = a.detail?.match(/(?:DST|Target):\s*([0-9A-Fa-f:]{17})/i);
+      const scannedAp = hasValidMac ? apByBssid.get(attackerMac) : undefined;
+      const profileSsid = hasValidMac ? profiles[attackerMac]?.ssid : undefined;
+      const ssidMatch = a.detail?.match(/\bSSID:\s*['"]?([^|'\n"]+)/i);
+      const parsedSsid = ssidMatch ? ssidMatch[1].trim() : undefined;
+      const resolvedSsid =
+        (!isPlaceholderSsid(scannedAp?.ssid) ? scannedAp?.ssid : undefined) ||
+        (!isPlaceholderSsid(profileSsid) ? profileSsid ?? undefined : undefined) ||
+        (!isPlaceholderSsid(parsedSsid) ? parsedSsid : undefined) ||
+        (parsedSsid === '<hidden>' || scannedAp?.ssid === '<hidden>' ? '<Hidden SSID>' : '(Observed Network)');
+      const vendor = scannedAp?.vendor && scannedAp.vendor !== 'Unknown' ? scannedAp.vendor : undefined;
+      const chMatch = a.detail?.match(/\b(?:CH|channel):\s*(\d+)/i);
+      const dstMatch = a.detail?.match(/\b(?:DST|Target):\s*([0-9A-Fa-f:]{17})/i);
+      const evMatch = a.detail?.match(/Evidence:\s*\n?([^\n]+)/i);
       const quarantined = hasValidMac && Boolean(quarantinedMacs[attackerMac]);
 
       return {
@@ -155,8 +179,10 @@ export default function ThreatMap() {
         severity: a.severity,
         targetMac: dstMatch ? dstMatch[1].toUpperCase() : 'Broadcast / Clients',
         attackerMac,
-        ssid: ssidMatch ? ssidMatch[1].trim() : '(Observed Network)',
-        channel: chMatch ? parseInt(chMatch[1], 10) : 0,
+        ssid: resolvedSsid,
+        vendor,
+        evidenceSummary: evMatch ? evMatch[1].trim() : undefined,
+        channel: chMatch ? parseInt(chMatch[1], 10) : (scannedAp?.channel ?? 0),
         detectedAt: a.time,
         aiConfidencePct: a.severity === 'Critical' ? 96 : a.severity === 'High' ? 88 : 74,
         status: overrideStatuses[a.id] || serverStatus(a, quarantined),
@@ -167,7 +193,7 @@ export default function ThreatMap() {
         hasValidMac,
       };
     });
-  }, [alerts, overrideStatuses, quarantinedMacs]);
+  }, [alerts, apByBssid, profiles, overrideStatuses, quarantinedMacs]);
 
   const isHistoricalOrDemo = (t: EnrichedThreat) =>
     t.detector === 'simulator' ||
@@ -192,6 +218,7 @@ export default function ThreatMap() {
           t.attackName.toLowerCase().includes(q) ||
           t.attackerMac.toLowerCase().includes(q) ||
           t.ssid.toLowerCase().includes(q) ||
+          (t.vendor && t.vendor.toLowerCase().includes(q)) ||
           t.detail.toLowerCase().includes(q),
       );
     }
@@ -468,7 +495,7 @@ export default function ThreatMap() {
                     )}
                   </div>
                   <p className="text-xs text-[var(--color-text-muted)] mt-1 data-mono">
-                    Attacker: {inspectedThreat.attackerMac} • Detector: {inspectedThreat.detector || 'engine'} • Verdict: {inspectedThreat.verdict || 'pending'}
+                    Network: {inspectedThreat.ssid}{inspectedThreat.vendor ? ` (${inspectedThreat.vendor})` : ''} • Attacker: {inspectedThreat.attackerMac} • Detector: {inspectedThreat.detector || 'engine'} • Verdict: {inspectedThreat.verdict || 'pending'}
                   </p>
                 </div>
                 <button
@@ -545,13 +572,19 @@ export default function ThreatMap() {
                       <div>
                         <h3 className="text-sm font-semibold">{t.attackName}</h3>
                         <div className="flex items-center gap-2 flex-wrap">
-                          <p className="text-xs text-[var(--color-text-muted)]">{t.ssid}</p>
+                          <p className="text-xs text-[var(--color-accent-blue)] font-medium">
+                            {t.ssid}
+                            {t.vendor ? <span className="text-[var(--color-text-muted)] font-normal"> · {t.vendor}</span> : null}
+                          </p>
                           {isQuarantined && (
                             <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold data-mono bg-red-500/15 text-red-400 border border-red-500/30">
                               QUARANTINED
                             </span>
                           )}
                         </div>
+                        {t.evidenceSummary && (
+                          <p className="text-[11px] text-[var(--color-text-muted)] mt-0.5 line-clamp-1">{t.evidenceSummary}</p>
+                        )}
                       </div>
                     </div>
                     <StatusBadge status={t.severity} />
