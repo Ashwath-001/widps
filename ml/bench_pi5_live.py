@@ -67,7 +67,7 @@ def live_process_telemetry() -> dict:
     out = {}
     try:
         ps = subprocess.run(
-            ["ps", "-eo", "pid,comm,pcpu,rss,etimes"],
+            ["ps", "-eo", "pid,comm,%cpu,rss,etimes,args"],
             capture_output=True,
             text=True,
             timeout=3,
@@ -209,10 +209,17 @@ def main():
         "live_telemetry": live_process_telemetry(),
     }
 
+    payload = json.dumps(report, indent=2)
+    print(payload)
+
     out_path = OUT_DIR / f"bench_{platform.machine()}.json"
-    out_path.write_text(json.dumps(report, indent=2))
-    print(json.dumps(report, indent=2))
-    print(f"\nSaved benchmark report -> {out_path}")
+    try:
+        out_path.write_text(payload)
+        print(f"\nSaved benchmark report -> {out_path}")
+    except PermissionError:
+        fallback = Path("/tmp") / f"bench_{platform.machine()}.json"
+        fallback.write_text(payload)
+        print(f"\nSaved benchmark report -> {fallback}")
 
 
 if __name__ == "__main__":

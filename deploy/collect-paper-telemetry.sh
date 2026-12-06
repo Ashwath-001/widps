@@ -19,7 +19,7 @@ echo
 echo "=== 2. LIVE WIDPS SERVICE, BINARY & MEMORY FOOTPRINT ==="
 ls -lh widps-backend/target/release/widps || true
 systemctl status widps --no-pager | head -n 18 || true
-ps -eo pid,ppid,comm,%cpu,rss,vsz,etimes | awk 'NR==1 || /widps|inference|nginx/'
+ps -eo pid,ppid,comm,%cpu,rss,vsz,etimes,args | awk 'NR==1 || /widps|inference\.py|nginx/'
 journalctl -u widps -n 25 --no-pager | tail -n 15 || true
 
 echo
