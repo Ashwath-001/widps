@@ -19,6 +19,7 @@ import {
 import Card from '../components/common/Card';
 import StatusBadge from '../components/common/StatusBadge';
 import ReconForensicsPanel from '../components/common/ReconForensicsPanel';
+import { ActionDialog } from '../components/common/ActionDialog';
 import { useLiveAlerts, useScannedNetworks } from '../hooks/useLiveData';
 import { useToastContext } from '../hooks/useToastContext';
 import { ackAlert, setVerdict } from '../lib/alertsApi';
@@ -27,7 +28,16 @@ import {
   isolateToObservationBay,
   pinChannelRecon,
   resolveReconVerdict,
+  previewActiveTest,
+  approveActiveTest,
+  denyActiveTest,
+  describePlan,
+  ACTIVE_TEST_LABELS,
+  PROBE_READY_STATES,
+  BAY_STATES,
+  type ActiveTestId,
   type ApReconSnapshot,
+  type ProbePlan,
 } from '../lib/reconApi';
 import { useSession } from '../components/auth/SessionContext';
 import { useHashRoute } from '../hooks/useHashRoute';
@@ -120,6 +130,7 @@ export default function ThreatMap() {
   const [reconItems, setReconItems] = useState<ApReconSnapshot[]>([]);
   const [reconByBssid, setReconByBssid] = useState<Record<string, ApReconSnapshot>>({});
   const [reconBusyBssid, setReconBusyBssid] = useState<string | null>(null);
+  const [activeDialog, setActiveDialog] = useState<{ bssid: string; test: ActiveTestId; plan: ProbePlan } | null>(null);
 
   const refreshSecurityState = useCallback(async () => {
     try {
@@ -403,7 +414,7 @@ export default function ThreatMap() {
   const inspectedDossier = inspectedThreat?.hasValidMac ? reconByBssid[inspectedThreat.attackerMac] : undefined;
 
   const observingReconCount = useMemo(
-    () => reconItems.filter((r) => r.state === 'observing').length,
+    () => reconItems.filter((r) => BAY_STATES.includes(r.state)).length,
     [reconItems],
   );
 
@@ -486,8 +497,56 @@ export default function ThreatMap() {
     }
   };
 
+  const openActiveTest = async (bssid: string, test: ActiveTestId) => {
+    setReconBusyBssid(bssid);
+    try {
+      const preview = await previewActiveTest(bssid, test);
+      if (!preview.allowed || !preview.plan) {
+        toast.show(`${ACTIVE_TEST_LABELS[test]} not allowed: ${preview.detail || preview.reason || 'policy denied'}`, 'warning');
+        return;
+      }
+      setActiveDialog({ bssid, test, plan: preview.plan });
+    } catch (err) {
+      toast.show(err instanceof Error ? err.message : 'Active test preview failed', 'error');
+    } finally {
+      setReconBusyBssid(null);
+    }
+  };
+
+  const resolveActiveTest = async (approve: boolean) => {
+    if (!activeDialog) return;
+    const { bssid, test } = activeDialog;
+    setReconBusyBssid(bssid);
+    try {
+      if (approve) {
+        const out = await approveActiveTest(bssid, test);
+        if (out.result.decision === 'dry_run_logged') toast.show(`Dry run logged for ${bssid}: ${out.result.plan.frameCount} frame(s) planned, nothing transmitted`, 'info');
+        else toast.show(`${ACTIVE_TEST_LABELS[test]} denied: ${out.result.detail}`, 'warning');
+      } else {
+        await denyActiveTest(bssid, test, 'Denied by SOC analyst in approval dialog');
+        toast.show(`${ACTIVE_TEST_LABELS[test]} denied for ${bssid}`, 'info');
+      }
+      await refreshSecurityState();
+    } catch (err) {
+      toast.show(err instanceof Error ? err.message : 'Active test request failed', 'error');
+    } finally {
+      setActiveDialog(null);
+      setReconBusyBssid(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      <ActionDialog
+        open={activeDialog !== null}
+        title={activeDialog ? `Approve ${ACTIVE_TEST_LABELS[activeDialog.test]}?` : ''}
+        description={activeDialog ? `${activeDialog.bssid}. ${describePlan(activeDialog.plan)}` : ''}
+        confirmLabel="Approve"
+        cancelLabel="Deny"
+        busy={activeDialog !== null && reconBusyBssid === activeDialog.bssid}
+        onCancel={() => resolveActiveTest(false)}
+        onConfirm={() => resolveActiveTest(true)}
+      />
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2.5 flex-wrap">
@@ -611,7 +670,9 @@ export default function ThreatMap() {
               const stateBadge =
                 d.state === 'observing'
                   ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
-                  : d.state === 'verified_threat'
+                  : d.state === 'probing'
+                    ? 'bg-sky-500/12 text-sky-300 border-sky-500/30'
+                    : d.state === 'verified_threat'
                     ? 'bg-red-500/15 text-red-300 border-red-500/35'
                     : d.state === 'cleared'
                       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
@@ -623,7 +684,7 @@ export default function ThreatMap() {
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="text-sm font-semibold">{d.ssid || '<Hidden SSID>'}</h3>
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase border ${stateBadge}`}>
-                          {d.state.replace('_', ' ')}
+                          {String(d.state ?? 'unknown').replace('_', ' ')}
                         </span>
                       </div>
                       <p className="text-xs text-[var(--color-text-muted)] data-mono mt-1">
@@ -645,6 +706,18 @@ export default function ThreatMap() {
                         onClick={() => handlePinChannel(d.bssid, d.channel)}
                         active={d.pinnedUntilMs > Date.now()}
                         disabled={busy || d.channel <= 0}
+                      />
+                      <ActionButton
+                        icon={Crosshair}
+                        label="Karma Probe"
+                        onClick={() => openActiveTest(d.bssid, 'karma_probe')}
+                        disabled={busy || !PROBE_READY_STATES.includes(d.state)}
+                      />
+                      <ActionButton
+                        icon={Radar}
+                        label="IE Consistency"
+                        onClick={() => openActiveTest(d.bssid, 'probe_consistency')}
+                        disabled={busy || !PROBE_READY_STATES.includes(d.state)}
                       />
                       <ActionButton
                         icon={CheckCircle2}

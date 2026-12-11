@@ -82,6 +82,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/recon/isolate", post(v1_recon_isolate))
         .route("/api/v1/recon/pin", post(v1_recon_pin))
         .route("/api/v1/recon/verdict", post(v1_recon_verdict))
+        .route("/api/v1/recon/active", get(v1_active_status))
+        .route("/api/v1/recon/active/policy", post(v1_active_policy))
+        .route("/api/v1/recon/active/kill", post(v1_active_kill))
+        .route("/api/v1/recon/active/preview", get(v1_active_preview))
+        .route("/api/v1/recon/active/approve", post(v1_active_approve))
+        .route("/api/v1/recon/active/deny", post(v1_active_deny))
         .fallback(legacy)
         .layer(axum::middleware::map_response(security_headers))
         .layer(axum::middleware::from_fn(request_id))
@@ -760,7 +766,7 @@ async fn v1_recon_list(State(st): State<AppState>, req: Request) -> Response {
     if let Err(r) = guard(&st, req).await {
         return r;
     }
-    let items = st.ctx.recon_tracker.lock().unwrap_or_else(|e| e.into_inner()).list_snapshots();
+    let items = { let mut rt = st.ctx.recon_tracker.lock().unwrap_or_else(|e| e.into_inner()); rt.tick(); rt.list_snapshots() };
     let observing_count = items.iter().filter(|i| i.state == crate::detect::recon::ReconState::Observing).count();
     let verified_count = items.iter().filter(|i| i.state == crate::detect::recon::ReconState::VerifiedThreat).count();
     json_ok(
@@ -950,6 +956,109 @@ async fn v1_recon_verdict(State(st): State<AppState>, req: Request) -> Response 
     )
 }
 
+fn active_suspect(st: &AppState, bssid: &str) -> Option<crate::detect::active::SuspectInfo> {
+    use crate::detect::recon::ReconState;
+    let snap = st.ctx.recon_tracker.lock().unwrap_or_else(|e| e.into_inner()).snapshot_of(bssid)?;
+    let score = st.ctx.threat_scorer.lock().unwrap_or_else(|e| e.into_inner()).get_score(bssid);
+    let ssid = if snap.ssid == "<hidden>" { String::new() } else { snap.ssid.clone() };
+    Some(crate::detect::active::SuspectInfo { bssid: snap.bssid, ssid, channel: snap.channel, score, probe_ready_state: matches!(snap.state, ReconState::Observing | ReconState::Inconclusive) })
+}
+
+fn active_known_device(st: &AppState) -> impl Fn(&str) -> bool + Send + 'static {
+    let aps: std::collections::HashSet<String> = st.ctx.ap_store.lock().unwrap_or_else(|e| e.into_inner()).keys().map(|k| k.to_ascii_uppercase()).collect();
+    let clients: std::collections::HashSet<String> = st.ctx.client_tracker.lock().unwrap_or_else(|e| e.into_inner()).get_all_clients().into_iter().map(|c| c.mac.to_ascii_uppercase()).collect();
+    let wl = crate::detect::whitelist::SHARED_WHITELIST.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    move |m: &str| aps.contains(m) || clients.contains(m) || wl.as_ref().is_some_and(|w| w.lock().unwrap_or_else(|e| e.into_inner()).has_bssid(m))
+}
+
+fn active_body(a: &Authed) -> Result<(String, crate::detect::active::TestId, String), Response> {
+    let body = parse_body(&a.ctx, &a.body)?;
+    let Some(bssid) = body["bssid"].as_str().and_then(normalize_valid_bssid) else { return Err(a.ctx.err(ApiError::bad_request("invalid_bssid", "valid BSSID required"))) };
+    let Some(test) = body["test"].as_str().and_then(crate::detect::active::TestId::parse) else { return Err(a.ctx.err(ApiError::bad_request("invalid_test", "test must be 'karma_probe' or 'probe_consistency'"))) };
+    let reason = body["reason"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("").chars().take(200).collect();
+    Ok((bssid, test, reason))
+}
+
+async fn v1_active_status(State(st): State<AppState>, req: Request) -> Response {
+    if let Err(r) = guard(&st, req).await { return r; }
+    let tests: Vec<serde_json::Value> = crate::detect::active::TestId::ALL.iter().map(|t| serde_json::json!({ "id": t, "frameCount": t.frame_count() })).collect();
+    json_ok(StatusCode::OK, serde_json::json!({ "status": st.ctx.active.status(), "tests": tests }).to_string())
+}
+
+async fn v1_active_policy(State(st): State<AppState>, req: Request) -> Response {
+    let a = match guard(&st, req).await { Ok(a) => a, Err(r) => return r };
+    let patch: crate::detect::active::ActivePolicyPatch = match serde_json::from_slice(&a.body) { Ok(p) => p, Err(e) => return a.ctx.err(ApiError::bad_request("invalid_body", e.to_string())) };
+    let known = active_known_device(&st);
+    let (engine, db, actor) = (st.ctx.active.clone(), st.ctx.database.clone(), a.actor.clone());
+    let out = blocking(move || {
+        let persist = |json: &str| db.lock().unwrap_or_else(|e| e.into_inner()).save_setting(crate::detect::active::policy::SETTINGS_KEY, json);
+        engine.update_policy(patch, &actor, &known, &persist)
+    }).await;
+    match out {
+        Ok(Ok(p)) => json_ok(StatusCode::OK, serde_json::json!({ "policy": p }).to_string()),
+        Ok(Err(e)) => a.ctx.err(ApiError::bad_request("invalid_policy", e)),
+        Err(e) => a.ctx.err(e),
+    }
+}
+
+async fn v1_active_kill(State(st): State<AppState>, req: Request) -> Response {
+    let a = match guard(&st, req).await { Ok(a) => a, Err(r) => return r };
+    let body = match parse_body(&a.ctx, &a.body) { Ok(v) => v, Err(r) => return r };
+    let Some(engaged) = body["engaged"].as_bool() else { return a.ctx.err(ApiError::bad_request("invalid_body", "engaged (bool) required")) };
+    let reason: String = body["reason"].as_str().unwrap_or("").trim().chars().take(200).collect();
+    let (engine, actor) = (st.ctx.active.clone(), a.actor.clone());
+    let ok = blocking(move || engine.set_kill_switch(engaged, &actor, &reason)).await.unwrap_or(false);
+    if !ok { return a.ctx.err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "audit_failed", "kill switch release needs a successful audit write")); }
+    if engaged {
+        let observing: Vec<String> = { let rt = st.ctx.recon_tracker.lock().unwrap_or_else(|e| e.into_inner()); rt.list_snapshots().into_iter().filter(|s| s.state == crate::detect::recon::ReconState::Probing).map(|s| s.bssid).collect() };
+        let mut rt = st.ctx.recon_tracker.lock().unwrap_or_else(|e| e.into_inner());
+        for b in observing { rt.abort_probing(&b, "Active test aborted by kill switch"); }
+    }
+    json_ok(StatusCode::OK, serde_json::json!({ "status": st.ctx.active.status() }).to_string())
+}
+
+async fn v1_active_preview(State(st): State<AppState>, req: Request) -> Response {
+    let a = match guard(&st, req).await { Ok(a) => a, Err(r) => return r };
+    let q = query_map(&a.parts);
+    let Some(bssid) = q.get("bssid").and_then(|b| normalize_valid_bssid(b)) else { return a.ctx.err(ApiError::bad_request("invalid_bssid", "valid BSSID required")) };
+    let Some(test) = q.get("test").and_then(|t| crate::detect::active::TestId::parse(t)) else { return a.ctx.err(ApiError::bad_request("invalid_test", "test must be 'karma_probe' or 'probe_consistency'")) };
+    let Some(suspect) = active_suspect(&st, &bssid) else { return a.ctx.err(ApiError::not_found("no Observation Bay dossier for this BSSID")) };
+    let body = match st.ctx.active.evaluate(&suspect, test) {
+        Ok(plan) => serde_json::json!({ "allowed": true, "plan": plan, "score": suspect.score }),
+        Err((reason, detail, plan)) => serde_json::json!({ "allowed": false, "reason": reason, "detail": detail, "plan": plan, "score": suspect.score }),
+    };
+    json_ok(StatusCode::OK, body.to_string())
+}
+
+async fn v1_active_approve(State(st): State<AppState>, req: Request) -> Response {
+    let a = match guard(&st, req).await { Ok(a) => a, Err(r) => return r };
+    let (bssid, test, _) = match active_body(&a) { Ok(v) => v, Err(r) => return r };
+    let Some(suspect) = active_suspect(&st, &bssid) else { return a.ctx.err(ApiError::not_found("no Observation Bay dossier for this BSSID")) };
+    let (engine, actor, s2) = (st.ctx.active.clone(), a.actor.clone(), suspect.clone());
+    let decision = match blocking(move || engine.plan_probe(&actor, &s2, test)).await { Ok(d) => d, Err(e) => return a.ctx.err(e) };
+    let dossier = {
+        let mut rt = st.ctx.recon_tracker.lock().unwrap_or_else(|e| e.into_inner());
+        if let crate::detect::active::Decision::DryRunLogged { plan } = &decision {
+            rt.begin_probing(&bssid, &format!("Active test {} approved", test.as_str()));
+            rt.abort_probing(&bssid, &format!("Dry run logged: would send {} probe frame(s) on CH {}; nothing transmitted", plan.frame_count, plan.channel));
+        }
+        rt.snapshot_of(&bssid)
+    };
+    let status = if decision.is_allowed() { StatusCode::OK } else { StatusCode::CONFLICT };
+    json_ok(status, serde_json::json!({ "result": decision, "dossier": dossier }).to_string())
+}
+
+async fn v1_active_deny(State(st): State<AppState>, req: Request) -> Response {
+    let a = match guard(&st, req).await { Ok(a) => a, Err(r) => return r };
+    let (bssid, test, reason) = match active_body(&a) { Ok(v) => v, Err(r) => return r };
+    let reason = if reason.is_empty() { "Denied by SOC analyst".to_string() } else { reason };
+    let (engine, actor, b2, r2) = (st.ctx.active.clone(), a.actor.clone(), bssid.clone(), reason.clone());
+    let audited = blocking(move || engine.record_operator_deny(&actor, &b2, Some(test), &r2)).await.unwrap_or(false);
+    if !audited { return a.ctx.err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "audit_failed", "denial could not be audited")); }
+    let dossier = { let mut rt = st.ctx.recon_tracker.lock().unwrap_or_else(|e| e.into_inner()); rt.abort_probing(&bssid, &reason); rt.snapshot_of(&bssid) };
+    json_ok(StatusCode::OK, serde_json::json!({ "status": "denied", "dossier": dossier }).to_string())
+}
+
 /// Last `max` bytes of a file, starting at a line boundary.
 fn read_tail(path: &str, max: u64) -> String {
     use std::io::{Read, Seek, SeekFrom};
@@ -1084,6 +1193,7 @@ mod tests {
             Arc::clone(&database),
             None,
         ));
+        let active = Arc::new(crate::detect::active::ActiveEngine::new(crate::detect::active::policy::ActivePolicy { probe_mac: "02:11:22:33:44:55".into(), ..Default::default() }, crate::detect::active::KillSwitch::new(std::env::temp_dir().join(format!("widps_web_kill_{}", auth_rand()))), Box::new(Arc::clone(&database))));
         let ctx = ApiCtx {
             runtime: Arc::new(crate::api::legacy::RuntimeState::new("wlan1mon")),
             ap_store: Arc::new(Mutex::new(HashMap::new())),
@@ -1101,6 +1211,7 @@ mod tests {
             containment,
             recon_tracker: Arc::new(Mutex::new(crate::detect::recon::ReconTracker::new())),
             channel_pin: Arc::new(crate::capture::channel_hopper::ChannelPin::new()),
+            active,
         };
         AppState { ctx, auth: Arc::new(cfg) }
     }

@@ -1,9 +1,3 @@
-//! On-air 802.11 Behavioral Forensics, SOC Observation Bay, and Recon Tracking.
-//!
-//! Tracks what an AP or station is actually transmitting over the air (hardware TSF
-//! uptime/resets, IE & PMF DNA, CSA/Quiet injections, NAV duration abuse, low-and-slow
-//! deauth accumulation, EAPOL capture activity, Karma probe replies, and local LAN ARP
-//! correlation) so suspected devices can be isolated and investigated before escalation.
 
 use crate::capture::frame::{Dot11Frame, FrameType};
 use serde::Serialize;
@@ -16,15 +10,15 @@ const NAV_BURST_THRESHOLD: usize = 8;
 const CSA_BURST_THRESHOLD: usize = 2;
 const SLOW_DEAUTH_THRESHOLD: usize = 8;
 const ARP_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
+const INCONCLUSIVE_TIMEOUT: Duration = Duration::from_secs(120);
+const PROBING_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ReconState {
-    Passive,
-    Observing,
-    VerifiedThreat,
-    Cleared,
-}
+pub enum ReconState { Passive, Observing, Probing, VerifiedThreat, Cleared, Inconclusive }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeOutcome { VerifiedThreat, Cleared, Inconclusive }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,6 +90,7 @@ struct Dossier {
     last_slow_deauth_alert: Option<Instant>,
     pinned_until_ms: u64,
     last_seen: Instant,
+    state_since: Instant,
 }
 
 impl Dossier {
@@ -141,7 +136,18 @@ impl Dossier {
             last_slow_deauth_alert: None,
             pinned_until_ms: 0,
             last_seen: Instant::now(),
+            state_since: Instant::now(),
         }
+    }
+
+    fn set_state(&mut self, state: ReconState, now: Instant) { if self.state != state { self.state = state; self.state_since = now; } }
+
+    fn expire_transient(&mut self, now: Instant) -> bool {
+        let limit = match self.state { ReconState::Probing => PROBING_TIMEOUT, ReconState::Inconclusive => INCONCLUSIVE_TIMEOUT, _ => return false };
+        if now.duration_since(self.state_since) < limit { return false; }
+        self.set_state(ReconState::Observing, now);
+        self.note = "Returned to Observing after active-test timeout".to_string();
+        true
     }
 
     fn push_stage(&mut self, stage: &str) {
@@ -263,7 +269,6 @@ impl ReconTracker {
         if self.arp_macs.contains(&up) {
             return true;
         }
-        // Check first 14 chars (XX:XX:XX:XX:XX) for multi-BSSID gateway/router LAN port correlation
         up.get(..14).is_some_and(|prefix| self.arp_macs.iter().any(|m| m.starts_with(prefix)))
     }
 
@@ -299,6 +304,7 @@ impl ReconTracker {
         let lan_match = self.matches_lan_arp(&key);
         let d = self.ensure_slot(&key, now);
         d.last_seen = now;
+        d.expire_transient(now);
         d.lan_arp_match = lan_match;
         if lan_match && !is_whitelisted {
             d.push_stage("On-Wire LAN ARP Match");
@@ -377,7 +383,6 @@ impl ReconTracker {
             _ => {}
         }
 
-        // 64-bit TSF reset detection (dual radio cloning same BSSID produces backward TSF jump)
         if let Some(tsf) = f.tsf_us {
             if let Some(prev) = d.last_tsf_us {
                 if prev > tsf.saturating_add(5_000_000) {
@@ -392,7 +397,6 @@ impl ReconTracker {
             d.tsf_uptime_secs = Some(tsf / 1_000_000);
         }
 
-        // 802.11h CSA (tag 37) / Quiet IE (tag 40) spoofing guard
         if f.csa_channel.is_some() || f.has_quiet_ie {
             d.csa_injections += 1;
             d.csa_times.push_back(now);
@@ -408,7 +412,6 @@ impl ReconTracker {
             }
         }
 
-        // Virtual carrier-sense NAV / Duration abuse guard
         if f.duration >= NAV_ABUSE_US && f.duration <= 32_767 {
             d.nav_abuse_frames += 1;
             d.nav_times.push_back(now);
@@ -461,11 +464,44 @@ impl ReconTracker {
                 d.ssid = s.to_string();
             }
         }
-        d.state = ReconState::Observing;
+        d.set_state(ReconState::Observing, now);
         d.note = note.to_string();
         d.last_seen = now;
         d.snapshot(now)
     }
+
+    pub fn begin_probing(&mut self, bssid: &str, note: &str) -> bool {
+        let now = Instant::now();
+        let Some(d) = self.dossiers.get_mut(&bssid.to_ascii_uppercase()) else { return false };
+        if !matches!(d.state, ReconState::Observing | ReconState::Inconclusive) { return false; }
+        d.set_state(ReconState::Probing, now);
+        d.note = note.to_string();
+        true
+    }
+
+    pub fn finish_probing(&mut self, bssid: &str, outcome: ProbeOutcome, note: &str) -> Option<ApReconSnapshot> {
+        let now = Instant::now();
+        let d = self.dossiers.get_mut(&bssid.to_ascii_uppercase())?;
+        if d.state != ReconState::Probing { return None; }
+        let next = match outcome { ProbeOutcome::VerifiedThreat => ReconState::VerifiedThreat, ProbeOutcome::Cleared => ReconState::Cleared, ProbeOutcome::Inconclusive => ReconState::Inconclusive };
+        d.set_state(next, now);
+        d.note = note.to_string();
+        if outcome == ProbeOutcome::Cleared { d.kill_chain_stages.clear(); }
+        Some(d.snapshot(now))
+    }
+
+    pub fn abort_probing(&mut self, bssid: &str, note: &str) -> bool {
+        let now = Instant::now();
+        let Some(d) = self.dossiers.get_mut(&bssid.to_ascii_uppercase()) else { return false };
+        if !matches!(d.state, ReconState::Probing | ReconState::Inconclusive) { return false; }
+        d.set_state(ReconState::Observing, now);
+        d.note = note.to_string();
+        true
+    }
+
+    pub fn tick(&mut self) -> usize { let now = Instant::now(); self.dossiers.values_mut().filter(|d| d.expire_transient(now)).count() }
+
+    pub fn state_of(&self, bssid: &str) -> Option<ReconState> { self.dossiers.get(&bssid.to_ascii_uppercase()).map(|d| d.state) }
 
     pub fn set_pin_until(&mut self, bssid: &str, until_ms: u64) {
         let key = bssid.to_ascii_uppercase();
@@ -477,7 +513,7 @@ impl ReconTracker {
         let now = Instant::now();
         let key = bssid.to_ascii_uppercase();
         let d = self.dossiers.get_mut(&key)?;
-        d.state = if clear { ReconState::Cleared } else { ReconState::VerifiedThreat };
+        d.set_state(if clear { ReconState::Cleared } else { ReconState::VerifiedThreat }, now);
         d.note = note.to_string();
         if clear {
             d.kill_chain_stages.clear();
@@ -493,12 +529,7 @@ impl ReconTracker {
         let now = Instant::now();
         let mut out: Vec<ApReconSnapshot> = self.dossiers.values().map(|d| d.snapshot(now)).collect();
         out.sort_by_key(|s| {
-            let rank = match s.state {
-                ReconState::Observing => 0,
-                ReconState::VerifiedThreat => 1,
-                ReconState::Passive => 2,
-                ReconState::Cleared => 3,
-            };
+            let rank = match s.state { ReconState::Probing | ReconState::Observing => 0, ReconState::Inconclusive | ReconState::VerifiedThreat => 1, ReconState::Passive => 2, ReconState::Cleared => 3 };
             (rank, std::cmp::Reverse(s.kill_chain_stages.len()), s.last_seen_secs_ago)
         });
         out
@@ -544,22 +575,18 @@ mod tests {
         let mut tracker = ReconTracker::new();
         let bssid = "60:BD:2C:C7:0A:D9";
 
-        // Steady beacons trigger zero anomalies
         let out = tracker.observe_frame(&beacon_frame(bssid, 500_000_000, None, 0), 6, "Nokia", false);
         assert!(!out.tsf_reset_alert && !out.csa_hijack_alert && !out.nav_abuse_alert);
 
-        // Two backward TSF resets prove dual-radio MAC clone
         let _ = tracker.observe_frame(&beacon_frame(bssid, 100_000, None, 0), 6, "Nokia", false);
         let _ = tracker.observe_frame(&beacon_frame(bssid, 600_000_000, None, 0), 6, "Nokia", false);
         let out_tsf = tracker.observe_frame(&beacon_frame(bssid, 200_000, None, 0), 6, "Nokia", false);
         assert!(out_tsf.tsf_reset_alert);
 
-        // Repeated CSA channel-switch IEs
         let _ = tracker.observe_frame(&beacon_frame(bssid, 300_000, Some(11), 0), 6, "Nokia", false);
         let out_csa = tracker.observe_frame(&beacon_frame(bssid, 400_000, Some(11), 0), 6, "Nokia", false);
         assert!(out_csa.csa_hijack_alert);
 
-        // NAV duration flood (>= 25000 us)
         let mut nav_fired = false;
         for _ in 0..8 {
             if tracker.observe_frame(&beacon_frame(bssid, 500_000, None, 32_767), 6, "Nokia", false).nav_abuse_alert {
@@ -568,7 +595,6 @@ mod tests {
         }
         assert!(nav_fired);
 
-        // Slow deauth cumulative 60s tracker
         let mut deauth = beacon_frame(bssid, 500_000, None, 0);
         deauth.frame_type = FrameType::Deauth;
         deauth.reason_code = 7;
@@ -592,5 +618,56 @@ mod tests {
         let cleared = tracker.set_verdict(bssid, true, "Verified ISP router").unwrap();
         assert_eq!(cleared.state, ReconState::Cleared);
         assert!(!tracker.is_observing(bssid));
+    }
+    #[test]
+    fn probing_state_machine_transitions() {
+        let mut t = ReconTracker::new();
+        let b = "AA:BB:CC:11:22:44";
+        assert!(!t.begin_probing(b, "x"));
+        t.isolate_to_observe(b, Some("Net"), "triage");
+        assert!(t.begin_probing(b, "approved"));
+        assert_eq!(t.state_of(b), Some(ReconState::Probing));
+        assert!(!t.begin_probing(b, "again"));
+        let snap = t.finish_probing(b, ProbeOutcome::Inconclusive, "mixed").unwrap();
+        assert_eq!(snap.state, ReconState::Inconclusive);
+        assert!(t.finish_probing(b, ProbeOutcome::Cleared, "no").is_none());
+        assert!(t.begin_probing(b, "retry"));
+        assert_eq!(t.finish_probing(b, ProbeOutcome::VerifiedThreat, "hard fail").unwrap().state, ReconState::VerifiedThreat);
+        assert!(!t.abort_probing(b, "n/a"));
+    }
+
+    #[test]
+    fn abort_probing_returns_to_observing() {
+        let mut t = ReconTracker::new();
+        let b = "AA:BB:CC:11:22:55";
+        t.isolate_to_observe(b, None, "triage");
+        assert!(t.begin_probing(b, "go"));
+        assert!(t.abort_probing(b, "operator denied"));
+        assert_eq!(t.state_of(b), Some(ReconState::Observing));
+    }
+
+    #[test]
+    fn transient_states_time_out_to_observing() {
+        let mut t = ReconTracker::new();
+        let b = "AA:BB:CC:11:22:66";
+        t.isolate_to_observe(b, None, "triage");
+        assert!(t.begin_probing(b, "go"));
+        assert_eq!(t.tick(), 0);
+        t.dossiers.get_mut(b).unwrap().state_since = Instant::now() - PROBING_TIMEOUT - Duration::from_secs(1);
+        assert_eq!(t.tick(), 1);
+        assert_eq!(t.state_of(b), Some(ReconState::Observing));
+        assert!(t.begin_probing(b, "go"));
+        t.finish_probing(b, ProbeOutcome::Inconclusive, "mixed").unwrap();
+        t.dossiers.get_mut(b).unwrap().state_since = Instant::now() - PROBING_TIMEOUT - Duration::from_secs(1);
+        assert_eq!(t.tick(), 0, "Inconclusive must outlive the Probing timeout");
+        t.dossiers.get_mut(b).unwrap().state_since = Instant::now() - INCONCLUSIVE_TIMEOUT - Duration::from_secs(1);
+        assert_eq!(t.tick(), 1);
+        assert_eq!(t.state_of(b), Some(ReconState::Observing));
+    }
+
+    #[test]
+    fn new_states_serialize_as_snake_case() {
+        assert_eq!(serde_json::to_string(&ReconState::Probing).unwrap(), "\"probing\"");
+        assert_eq!(serde_json::to_string(&ReconState::Inconclusive).unwrap(), "\"inconclusive\"");
     }
 }

@@ -252,6 +252,7 @@ pub struct ApiCtx {
     pub containment: crate::detect::containment::SharedContainment,
     pub recon_tracker: Arc<Mutex<crate::detect::recon::ReconTracker>>,
     pub channel_pin: Arc<crate::capture::channel_hopper::ChannelPin>,
+    pub active: crate::detect::active::SharedActive,
 }
 
 pub struct ApiResponse {
@@ -280,7 +281,7 @@ pub fn handle(ctx: &ApiCtx, method: &str, raw_url: &str, body: &str, actor: &str
     let ApiCtx {
         runtime, ap_store, current_channel, client_tracker, packets_per_second, traffic_history,
         ml_prediction, ml_bridge, threat_scorer, sse_broadcaster, config_flags, database, webhook_config, containment,
-        recon_tracker, channel_pin: _,
+        recon_tracker, channel_pin: _, active: _,
     } = ctx;
     let url_path = raw_url.split('?').next().unwrap_or(raw_url).trim_end_matches('/');
     let (status, body) = match url_path {

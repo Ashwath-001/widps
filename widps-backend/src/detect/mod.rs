@@ -10,6 +10,7 @@ pub mod recon;
 pub mod passive_block;
 pub mod containment;
 pub mod whitelist;
+pub mod active;
 pub mod oui;
 
 #[cfg(test)]

@@ -321,6 +321,7 @@ fn main() {
         Arc::clone(&database),
         Some(Arc::clone(&whitelist)),
     ));
+    let active: detect::active::SharedActive = Arc::new(detect::active::ActiveEngine::new(detect::active::ActiveEngine::load_or_init(&database), detect::active::KillSwitch::from_env(), Box::new(Arc::clone(&database))));
 
     // Background maintenance thread (containment TTL, sensor drop watchdog, data/log retention + auto-archive)
     {
@@ -415,6 +416,7 @@ fn main() {
             containment: Arc::clone(&containment),
             recon_tracker: Arc::clone(&recon_tracker),
             channel_pin: Arc::clone(&channel_pin),
+            active: Arc::clone(&active),
         },
         auth::AuthConfig::from_env(),
     );

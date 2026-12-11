@@ -19,7 +19,10 @@ struct FloodState {
 
 fn severity_rank(s: &Severity) -> u8 {
     match s {
+<<<<<<< Updated upstream
         Severity::Low => 0,
+=======
+>>>>>>> Stashed changes
         Severity::Medium => 1,
         Severity::High => 2,
         Severity::Critical => 3,
