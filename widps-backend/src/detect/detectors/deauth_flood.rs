@@ -19,6 +19,7 @@ struct FloodState {
 
 fn severity_rank(s: &Severity) -> u8 {
     match s {
+        Severity::Low => 0,
         Severity::Medium => 1,
         Severity::High => 2,
         Severity::Critical => 3,

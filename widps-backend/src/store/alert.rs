@@ -32,6 +32,7 @@ fn test_dir() -> std::path::PathBuf {
 
 #[derive(Debug, Clone)]
 pub enum Severity {
+    Low,
     Medium,
     High,
     Critical,
@@ -77,6 +78,7 @@ pub fn fire(sev: Severity, title: &str, detail: &str) {
 pub fn fire_from(detector: &str, subject: Option<&str>, sev: Severity, title: &str, detail: &str) {
     let ts = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let sev_str = match sev {
+        Severity::Low => "Low",
         Severity::Medium => "Medium",
         Severity::High => "High",
         Severity::Critical => "Critical",

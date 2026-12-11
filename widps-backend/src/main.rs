@@ -771,7 +771,7 @@ fn main() {
                             alert::fire_from(
                                 "hotspot_monitor",
                                 Some(&parsed.bssid),
-                                alert::Severity::Medium,
+                                alert::Severity::Low,
                                 "Personal Hotspot Detected",
                                 &format!("SSID: {} | BSSID: {} | CH: {} | Vendor: {} | Sec: {}", ssid, parsed.bssid, ap_channel, vendor, security),
                             );
