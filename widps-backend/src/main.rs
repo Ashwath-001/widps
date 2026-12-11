@@ -479,6 +479,8 @@ fn main() {
             }).ok();
         }
         let mut seen_aps: HashSet<String> = HashSet::new();
+        // Phones rotate the hotspot BSSID, so alert once per SSID per hour, not once per BSSID.
+        let mut hotspot_last_alert: HashMap<String, Instant> = HashMap::new();
         let mut known_ssids_live: HashSet<String> = HashSet::new();
         let mut rogue_detector = RogueApDetector::new();
         let mut deauth_detector = DeauthFloodDetector::new();
@@ -757,7 +759,15 @@ fn main() {
                             &parsed.bssid, &ssid, ap_channel, rssi_val, &vendor, &security,
                             if is_rogue { "Malicious" } else { "Normal" },
                         );
-                        if cat == "PersonalHotspot" && config_flags.hotspot_alerts_enabled.load(Ordering::Relaxed) {
+                        let hotspot_due = cat == "PersonalHotspot"
+                            && hotspot_last_alert
+                                .get(&ssid)
+                                .is_none_or(|t| t.elapsed() >= Duration::from_secs(3600));
+                        if hotspot_due && config_flags.hotspot_alerts_enabled.load(Ordering::Relaxed) {
+                            if hotspot_last_alert.len() > 1024 {
+                                hotspot_last_alert.retain(|_, t| t.elapsed() < Duration::from_secs(3600));
+                            }
+                            hotspot_last_alert.insert(ssid.clone(), Instant::now());
                             alert::fire_from(
                                 "hotspot_monitor",
                                 Some(&parsed.bssid),

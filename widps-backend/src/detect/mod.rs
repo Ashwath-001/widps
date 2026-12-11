@@ -92,8 +92,9 @@ mod bench {
             }
         }
         let mut auth_triggered = false;
-        for _ in 0..25 {
-            if auth.process("AA:BB:CC:11:22:33", "11:22:33:44:55:66") {
+        for i in 0..25 {
+            // A real auth flood randomises the source MAC, so use distinct sources.
+            if auth.process("AA:BB:CC:11:22:33", &format!("11:22:33:44:55:{:02X}", i)) {
                 auth_triggered = true;
             }
         }

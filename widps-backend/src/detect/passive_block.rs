@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-pub const REALERT_INTERVAL: Duration = Duration::from_secs(300);
+pub const REALERT_INTERVAL: Duration = Duration::from_secs(1800);
 
 pub struct BlacklistWatch {
     last_alert: HashMap<String, Instant>,

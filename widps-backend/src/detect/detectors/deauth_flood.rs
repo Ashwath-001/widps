@@ -14,6 +14,27 @@ struct FloodState {
     broadcast_count: u32,
     window_start: Instant,
     last_alert: Option<Instant>,
+    last_rank: u8,
+}
+
+fn severity_rank(s: &Severity) -> u8 {
+    match s {
+        Severity::Medium => 1,
+        Severity::High => 2,
+        Severity::Critical => 3,
+    }
+}
+
+/// Broadcast deauths or sustained volume are Critical. A unicast burst only just over the
+/// threshold also matches ordinary AP behaviour (client kicks, band steering), so it is Medium.
+fn flood_severity(count: u32, broadcast_count: u32, u_thresh: u32, b_thresh: u32) -> Severity {
+    if broadcast_count >= b_thresh || count >= u_thresh.saturating_mul(3) {
+        Severity::Critical
+    } else if count >= u_thresh.saturating_mul(3) / 2 {
+        Severity::High
+    } else {
+        Severity::Medium
+    }
 }
 
 pub struct DeauthFloodDetector {
@@ -54,6 +75,7 @@ impl DeauthFloodDetector {
             broadcast_count: 0,
             window_start: now,
             last_alert: None,
+            last_rank: 0,
         });
 
         if now.duration_since(entry.window_start) > WINDOW {
@@ -73,17 +95,22 @@ impl DeauthFloodDetector {
             return false;
         }
 
-        let should_alert = entry
+        let severity = flood_severity(entry.count, entry.broadcast_count, u_thresh, b_thresh);
+        let rank = severity_rank(&severity);
+        let cooled_down = entry
             .last_alert
             .map(|last| now.duration_since(last) >= ALERT_COOLDOWN)
             .unwrap_or(true);
+        // A burst that grows into a flood escalates immediately instead of waiting out the cooldown.
+        let should_alert = cooled_down || rank > entry.last_rank;
 
         if should_alert {
             entry.last_alert = Some(now);
+            entry.last_rank = rank;
             alert::fire_from(
                 "deauth_flood",
                 Some(bssid),
-                Severity::Critical,
+                severity,
                 "Deauthentication Flood Detected",
                 &format!(
                     "{} deauth/disassoc frames ({} broadcast) from BSSID {} within {:?} (latest target: {}, reason: {})",
@@ -93,5 +120,34 @@ impl DeauthFloodDetector {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn severity_tiers() {
+        assert!(matches!(flood_severity(12, 0, 12, 6), Severity::Medium));
+        assert!(matches!(flood_severity(17, 0, 12, 6), Severity::Medium));
+        assert!(matches!(flood_severity(18, 0, 12, 6), Severity::High));
+        assert!(matches!(flood_severity(36, 0, 12, 6), Severity::Critical));
+        assert!(matches!(flood_severity(8, 6, 12, 6), Severity::Critical));
+    }
+
+    #[test]
+    fn growing_burst_escalates_and_does_not_repeat_at_same_level() {
+        let mut d = DeauthFloodDetector::new();
+        let fired: Vec<bool> = (0..40).map(|_| d.process(FrameType::Deauth, "AP:09", "CLIENT:09", 7)).collect();
+        // Medium at 12, High at 18, Critical at 36; nothing in between.
+        assert_eq!(fired.iter().filter(|f| **f).count(), 3);
+    }
+
+    #[test]
+    fn unicast_burst_at_threshold_still_detected() {
+        let mut d = DeauthFloodDetector::new();
+        let fired = (0..12).any(|_| d.process(FrameType::Deauth, "AP:01", "CLIENT:01", 6));
+        assert!(fired);
     }
 }

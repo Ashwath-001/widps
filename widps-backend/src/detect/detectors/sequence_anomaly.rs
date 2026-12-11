@@ -11,11 +11,21 @@ const MIN_FRAMES_BEFORE_DETECTION: u32 = 10;
 const ALERT_SCORE_THRESHOLD: f32 = 15.0;
 const REBOOT_GAP: Duration = Duration::from_secs(5);
 
+/// Sequence counters are tracked per frame type. Many chipsets and phones keep separate counters
+/// for hardware-generated beacons, host-generated probe/auth/deauth frames and scan offload, so
+/// merging them into one stream produces constant false jumps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum SeqStream {
-    Management,
-    Data,
+    Beacon,
+    ProbeRequest,
+    ProbeResponse,
+    Auth,
+    Deauth,
+    Other,
 }
+
+const MAX_ALERT_BACKOFF_STEPS: u32 = 8;
+const BACKOFF_RESET_AFTER: Duration = Duration::from_secs(1800);
 
 struct StreamState {
     last_seq: u16,
@@ -27,10 +37,23 @@ struct DeviceState {
     streams: HashMap<SeqStream, StreamState>,
     anomaly_score: f32,
     last_alert: Option<Instant>,
+    alerts_raised: u32,
     last_decay: Instant,
     last_activity: Instant,
     duplicate_count: u32,
     total_frames: u32,
+}
+
+impl DeviceState {
+    /// Cooldown doubles with each alert for the same device, so one noisy device cannot flood the log.
+    fn cooldown(&self, now: Instant) -> Duration {
+        if let Some(last) = self.last_alert {
+            if now.duration_since(last) > BACKOFF_RESET_AFTER {
+                return ALERT_COOLDOWN;
+            }
+        }
+        ALERT_COOLDOWN * (1u32 << self.alerts_raised.min(MAX_ALERT_BACKOFF_STEPS))
+    }
 }
 
 pub struct SequenceAnomalyDetector {
@@ -151,10 +174,14 @@ impl SequenceAnomalyDetector {
             if device.anomaly_score >= ALERT_SCORE_THRESHOLD {
                 let should_alert = match device.last_alert {
                     None => true,
-                    Some(last) => now.duration_since(last) > ALERT_COOLDOWN,
+                    Some(last) => now.duration_since(last) > device.cooldown(now),
                 };
 
                 if should_alert {
+                    if device.last_alert.is_some_and(|l| now.duration_since(l) > BACKOFF_RESET_AFTER) {
+                        device.alerts_raised = 0;
+                    }
+                    device.alerts_raised += 1;
                     device.last_alert = Some(now);
 
                     let dir_str = match direction {
@@ -215,6 +242,7 @@ fn new_device(now: Instant) -> DeviceState {
         streams: HashMap::new(),
         anomaly_score: 0.0,
         last_alert: None,
+        alerts_raised: 0,
         last_decay: now,
         last_activity: now,
         duplicate_count: 0,
@@ -224,18 +252,23 @@ fn new_device(now: Instant) -> DeviceState {
 
 fn classify_stream(frame_type: FrameType, _is_qos: bool) -> SeqStream {
     match frame_type {
-        FrameType::Beacon | FrameType::ProbeRequest | FrameType::ProbeResponse
-        | FrameType::Auth | FrameType::AssocRequest | FrameType::Deauth | FrameType::Disassoc => {
-            SeqStream::Management
-        }
-        _ => SeqStream::Data,
+        FrameType::Beacon => SeqStream::Beacon,
+        FrameType::ProbeRequest => SeqStream::ProbeRequest,
+        FrameType::ProbeResponse => SeqStream::ProbeResponse,
+        FrameType::Auth | FrameType::AssocRequest => SeqStream::Auth,
+        FrameType::Deauth | FrameType::Disassoc => SeqStream::Deauth,
+        FrameType::Other => SeqStream::Other,
     }
 }
 
 fn stream_name(s: SeqStream) -> &'static str {
     match s {
-        SeqStream::Management => "mgmt",
-        SeqStream::Data => "data",
+        SeqStream::Beacon => "beacon",
+        SeqStream::ProbeRequest => "probe-req",
+        SeqStream::ProbeResponse => "probe-resp",
+        SeqStream::Auth => "auth/assoc",
+        SeqStream::Deauth => "deauth/disassoc",
+        SeqStream::Other => "other",
     }
 }
 
@@ -253,5 +286,48 @@ fn seq_distance(prev: u16, curr: u16) -> (SeqDirection, u16) {
         (SeqDirection::Forward, forward as u16)
     } else {
         (SeqDirection::Backward, backward as u16)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feed(d: &mut SequenceAnomalyDetector, mac: &str, seq: u16, ft: FrameType) -> Option<f32> {
+        d.process(mac, seq % 4096, ft, "t", None, false, false, None)
+    }
+
+    #[test]
+    fn separate_counters_per_frame_type_do_not_alert() {
+        let mut d = SequenceAnomalyDetector::new();
+        let mut alerts = 0;
+        for i in 0..200u16 {
+            if feed(&mut d, "AA:AA:AA:00:00:01", 100 + i, FrameType::Beacon).is_some() { alerts += 1; }
+            if feed(&mut d, "AA:AA:AA:00:00:01", 2500 + i, FrameType::ProbeResponse).is_some() { alerts += 1; }
+            if feed(&mut d, "AA:AA:AA:00:00:01", 900 + i, FrameType::Deauth).is_some() { alerts += 1; }
+        }
+        assert_eq!(alerts, 0);
+    }
+
+    #[test]
+    fn two_sources_sharing_one_beacon_stream_still_alert() {
+        let mut d = SequenceAnomalyDetector::new();
+        let mut alerts = 0;
+        for i in 0..60u16 {
+            if feed(&mut d, "AA:AA:AA:00:00:02", 100 + i, FrameType::Beacon).is_some() { alerts += 1; }
+            if feed(&mut d, "AA:AA:AA:00:00:02", 2000 + i, FrameType::Beacon).is_some() { alerts += 1; }
+        }
+        assert!(alerts >= 1);
+    }
+
+    #[test]
+    fn repeated_anomalies_on_one_device_are_backed_off() {
+        let mut d = SequenceAnomalyDetector::new();
+        let mut alerts = 0;
+        for i in 0..2000u16 {
+            if feed(&mut d, "AA:AA:AA:00:00:03", 100 + i, FrameType::Beacon).is_some() { alerts += 1; }
+            if feed(&mut d, "AA:AA:AA:00:00:03", 2000 + i, FrameType::Beacon).is_some() { alerts += 1; }
+        }
+        assert_eq!(alerts, 1, "the cooldown must suppress repeats inside the window");
     }
 }

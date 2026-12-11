@@ -278,7 +278,7 @@ impl ThreatScorer {
             );
             let cooldown_ok = profile
                 .last_alert
-                .is_none_or(|t| now.duration_since(t) >= COMPOSITE_ALERT_COOLDOWN);
+                .is_none_or(|t| now.duration_since(t) >= COMPOSITE_ALERT_COOLDOWN * (1u32 << profile.alert_count.min(5)));
 
             if cooldown_ok || escalated {
                 profile.alert_count += 1;
