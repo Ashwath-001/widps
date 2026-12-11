@@ -207,7 +207,7 @@ export default function ThreatMap() {
         evidenceSummary: evMatch ? evMatch[1].trim() : undefined,
         channel: chMatch ? parseInt(chMatch[1], 10) : (scannedAp?.channel ?? 0),
         detectedAt: a.time,
-        aiConfidencePct: a.severity === 'Critical' ? 96 : a.severity === 'High' ? 88 : 74,
+        aiConfidencePct: a.severity === 'Critical' ? 96 : a.severity === 'High' ? 88 : a.severity === 'Medium' ? 74 : 40,
         status: overrideStatuses[a.id] || serverStatus(a, quarantined),
         detail: a.detail,
         detector: a.detector,

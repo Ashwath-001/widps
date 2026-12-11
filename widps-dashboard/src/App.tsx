@@ -117,7 +117,7 @@ export default function App() {
     ? 'CRITICAL'
     : hasHighActive
       ? 'HIGH'
-      : unread > 0
+      : activeAlerts.some((a) => !a.read && a.severity === 'Medium')
         ? 'MEDIUM'
         : 'LOW';
 
